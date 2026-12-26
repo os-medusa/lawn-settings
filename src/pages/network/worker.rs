@@ -2039,7 +2039,7 @@ mod tests {
         props(&mut s, "/active", ACTIVE).insert("Connection".into(), object_variant("/selected"));
         let graph = ActiveGraph::read(&s).unwrap();
         assert!(expected.matches(&s, &graph, &object("/active")));
-        assert!(!expected.matches(&s, &graph, &object("/different-active")));
+        assert!(!expected.matches(&s, &graph, &object("/different_active")));
     }
     #[test]
     fn returned_profile_shape_must_match_the_exact_private_request() {
