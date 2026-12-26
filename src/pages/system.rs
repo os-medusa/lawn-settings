@@ -1,0 +1,505 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Desktop-independent settings. Only the current page retains real clients;
+//! GPUI receives immutable observations from a bounded owner-loop worker.
+mod general;
+mod hardware;
+mod worker;
+
+use crate::navigation::Page;
+use gpui::{
+    AnyView, App, AppContext, Context, Entity, Render, Rgba, Subscription, Task, Window, div,
+    prelude::*, px,
+};
+use lawn_toolkit::ui::{
+    button::{Button, ButtonClicked},
+    text_field::TextField,
+    text_field_view::TextFieldView,
+    theme::Theme,
+};
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct AudioIdentity {
+    generation: u64,
+    id: u32,
+    serial: String,
+    kind: lawn_clients::audio::Kind,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Action {
+    BluetoothPower {
+        owner: String,
+        token: u64,
+        path: String,
+        enabled: bool,
+    },
+    BluetoothConnect {
+        owner: String,
+        token: u64,
+        path: String,
+        connected: bool,
+    },
+    AudioVolume {
+        target: AudioIdentity,
+        percent: u16,
+    },
+    AudioMute {
+        target: AudioIdentity,
+        muted: bool,
+    },
+    AudioDefault(AudioIdentity),
+    BatteryRefresh {
+        owner: String,
+    },
+    BatteryThreshold {
+        owner: String,
+        path: String,
+        native_path: String,
+        serial: Option<String>,
+        enabled: bool,
+    },
+    PowerProfile {
+        owner: String,
+        profile: String,
+    },
+    Ntp {
+        owner: String,
+        enabled: bool,
+    },
+    Zone {
+        owner: String,
+        zone: String,
+    },
+    AccountRealName {
+        owner: String,
+        path: String,
+        uid: u64,
+        login: String,
+        name: String,
+    },
+    PackageCheck,
+}
+
+impl Action {
+    fn accepts_input(&self) -> bool {
+        matches!(self, Self::Zone { zone, .. } if zone.is_empty())
+            || matches!(self, Self::AccountRealName { name, .. } if name.is_empty())
+    }
+    fn with_input(&self, input: String) -> Self {
+        match self {
+            Self::Zone { owner, zone } if zone.is_empty() => Self::Zone {
+                owner: owner.clone(),
+                zone: input,
+            },
+            Self::AccountRealName {
+                owner,
+                path,
+                uid,
+                login,
+                name,
+            } if name.is_empty() => Self::AccountRealName {
+                owner: owner.clone(),
+                path: path.clone(),
+                uid: *uid,
+                login: login.clone(),
+                name: input,
+            },
+            _ => self.clone(),
+        }
+    }
+    fn matches_offer(&self, offer: &Self) -> bool {
+        if self == offer {
+            return true;
+        }
+        matches!((self, offer),
+            (Self::Zone {owner, zone}, Self::Zone {owner: actual, zone: empty})
+            if owner == actual && !zone.is_empty() && empty.is_empty())
+            || matches!((self, offer), (Self::AccountRealName {owner,path,uid,login,name}, Self::AccountRealName {owner:actual,path:p,uid:u,login:l,name:empty}) if owner == actual && path == p && uid == u && login == l && !name.is_empty() && empty.is_empty())
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Control {
+    label: String,
+    action: Action,
+    confirmation: Option<String>,
+}
+impl Control {
+    fn new(label: impl Into<String>, action: Action) -> Self {
+        Self {
+            label: label.into(),
+            action,
+            confirmation: None,
+        }
+    }
+    fn confirm(mut self, text: impl Into<String>) -> Self {
+        self.confirmation = Some(text.into());
+        self
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Row {
+    title: String,
+    detail: String,
+    controls: Vec<Control>,
+}
+impl Row {
+    fn new(title: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            detail: detail.into(),
+            controls: Vec::new(),
+        }
+    }
+    fn control(mut self, control: Control) -> Self {
+        self.controls.push(control);
+        self
+    }
+}
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(super) struct Snapshot {
+    note: String,
+    rows: Vec<Row>,
+}
+impl Snapshot {
+    fn note(note: impl Into<String>) -> Self {
+        Self {
+            note: note.into(),
+            rows: vec![],
+        }
+    }
+    fn row(mut self, row: Row) -> Self {
+        self.rows.push(row);
+        self
+    }
+    fn offered(&self, action: &Action) -> bool {
+        self.rows
+            .iter()
+            .flat_map(|r| &r.controls)
+            .any(|c| action.matches_offer(&c.action))
+    }
+}
+
+pub(super) fn safe_text(value: impl AsRef<str>, max: usize) -> String {
+    value.as_ref().chars().filter_map(|c| {
+        // Device/application labels cannot inject another line or visually
+        // reorder the surrounding controls with bidi formatting.
+        if matches!(c,'\n'|'\r'|'\t') { Some(' ') }
+        else if c.is_control() || matches!(c,'\u{061c}'|'\u{200b}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{feff}') {None}
+        else {Some(c)}
+    }).take(max).collect()
+}
+
+pub(crate) fn view(page: Page, window: &mut Window, cx: &mut App) -> Option<AnyView> {
+    if !matches!(
+        page,
+        Page::Bluetooth
+            | Page::Sound
+            | Page::Battery
+            | Page::Power
+            | Page::Datetime
+            | Page::About
+            | Page::Accounts
+            | Page::Fingerprint
+            | Page::Softwareupdate
+            | Page::Defaultapps
+            | Page::Language
+            | Page::Licenses
+    ) {
+        return None;
+    }
+    Some(cx.new(|cx| SystemView::new(page, window, cx)).into())
+}
+
+struct RenderedRow {
+    title: String,
+    detail: String,
+    buttons: Vec<Entity<Button>>,
+    input: bool,
+}
+struct SystemView {
+    worker: worker::Worker,
+    revision: u64,
+    next_request: u64,
+    pending: Option<u64>,
+    note: String,
+    rows: Vec<RenderedRow>,
+    subscriptions: Vec<Subscription>,
+    input: Option<Entity<TextFieldView>>,
+    confirmation: Option<(u64, Action, String)>,
+    confirm: Entity<Button>,
+    cancel: Entity<Button>,
+    _updates: Task<()>,
+}
+impl SystemView {
+    fn new(page: Page, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let worker = worker::Worker::start(page);
+        let incoming = worker.updates.clone();
+        let updates = cx.spawn(async move |weak, cx| {
+            while let Ok(observed) = incoming.recv().await {
+                if weak
+                    .update(cx, |view, cx| view.replace(observed, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let input = matches!(page, Page::Datetime | Page::Accounts).then(|| {
+            cx.new(|cx| {
+                let mut field = TextField::new("");
+                field.placeholder = if page == Page::Datetime {
+                    "IANA time zone, e.g. Europe/Paris"
+                } else {
+                    "New display name"
+                }
+                .into();
+                field.maximum_length = 128;
+                TextFieldView::new(field, window, cx)
+            })
+        });
+        let confirm = cx.new(|_| Button::new("Confirm"));
+        let cancel = cx.new(|_| Button::new("Cancel"));
+        cx.subscribe(&confirm, |view, _, _: &ButtonClicked, cx| {
+            if let Some((revision, action, _)) = view.confirmation.take() {
+                view.send(revision, action, cx);
+            }
+        })
+        .detach();
+        cx.subscribe(&cancel, |view, _, _: &ButtonClicked, cx| {
+            view.confirmation = None;
+            cx.notify();
+        })
+        .detach();
+        Self {
+            worker,
+            revision: 0,
+            next_request: 0,
+            pending: None,
+            note: "Loading current system state…".into(),
+            rows: vec![],
+            subscriptions: vec![],
+            input,
+            confirmation: None,
+            confirm,
+            cancel,
+            _updates: updates,
+        }
+    }
+    fn replace(&mut self, observed: worker::Observation, cx: &mut Context<Self>) {
+        self.revision = observed.revision;
+        if observed.revision == 0
+            || self
+                .pending
+                .is_some_and(|id| observed.completed_request == Some(id))
+        {
+            self.pending = None;
+        }
+        self.note = observed.snapshot.note;
+        self.subscriptions.clear();
+        self.rows.clear();
+        for row in observed.snapshot.rows {
+            let mut input = false;
+            let mut buttons = Vec::new();
+            for control in row.controls {
+                input |= control.action.accepts_input();
+                let button = cx.new(|_| Button::new(control.label.clone()));
+                let action = control.action;
+                let confirmation = control.confirmation;
+                let revision = self.revision;
+                self.subscriptions.push(cx.subscribe(
+                    &button,
+                    move |view, _, _: &ButtonClicked, cx| {
+                        // A button belongs to one actual worker snapshot. No stale
+                        // click can retarget a replacement service/object.
+                        if revision != view.revision || view.pending.is_some() {
+                            return;
+                        }
+                        let action = if action.accepts_input() {
+                            let value = view
+                                .input
+                                .as_ref()
+                                .map(|field| field.read(cx).field.text().trim().to_owned())
+                                .unwrap_or_default();
+                            if value.is_empty() {
+                                view.note = "Enter a value first.".into();
+                                cx.notify();
+                                return;
+                            }
+                            action.with_input(value)
+                        } else {
+                            action.clone()
+                        };
+                        if let Some(text) = &confirmation {
+                            view.confirmation = Some((revision, action, text.clone()));
+                            cx.notify();
+                        } else {
+                            view.send(revision, action, cx);
+                        }
+                    },
+                ));
+                buttons.push(button);
+            }
+            self.rows.push(RenderedRow {
+                title: row.title,
+                detail: row.detail,
+                buttons,
+                input,
+            });
+        }
+        // If the actual displayed state changed during confirmation, the
+        // original action cannot silently apply to a new device/transaction.
+        if self
+            .confirmation
+            .as_ref()
+            .is_some_and(|(r, _, _)| *r != self.revision)
+        {
+            self.confirmation = None;
+        }
+        cx.notify();
+    }
+    fn send(&mut self, revision: u64, action: Action, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            return;
+        }
+        let Some(id) = self.next_request.checked_add(1) else {
+            self.note = "Request counter exhausted; reopen this settings page.".into();
+            cx.notify();
+            return;
+        };
+        self.next_request = id;
+        self.note = match self.worker.request(revision, id, action) {
+            Ok(()) => {
+                self.pending = Some(id);
+                "Request sent to settings worker; awaiting actual state.".into()
+            }
+            Err(error) => error,
+        };
+        cx.notify();
+    }
+}
+impl Render for SystemView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::current(cx).clone();
+        let text = Rgba::from(theme.text);
+        let muted = Rgba::from(theme.disabled_text);
+        let card = Rgba::from(theme.second_background);
+        let mut content = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .text_color(text);
+        if self.pending.is_some() {
+            content = content.child(div().w_full().text_color(muted).child("Request pending…"));
+        }
+        if !self.note.is_empty() {
+            content = content.child(div().w_full().text_color(muted).child(self.note.clone()));
+        }
+        for row in &self.rows {
+            let mut controls = div().flex().gap(px(6.)).items_center().flex_wrap();
+            if row.input {
+                if let Some(input) = &self.input {
+                    controls = controls.child(div().w_full().child(input.clone()));
+                }
+            }
+            for button in &row.buttons {
+                controls = controls.child(button.clone());
+            }
+            content = content.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(7.))
+                    .p(px(10.))
+                    .rounded(px(theme.medium_radius as f32))
+                    .bg(card)
+                    .child(div().w_full().child(row.title.clone()))
+                    .when(!row.detail.is_empty(), |el| {
+                        el.child(div().w_full().text_color(muted).child(row.detail.clone()))
+                    })
+                    .when(!row.buttons.is_empty(), |el| el.child(controls)),
+            );
+        }
+        if let Some((_, _, text)) = &self.confirmation {
+            content = content.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .p(px(12.))
+                    .bg(card)
+                    .rounded(px(theme.medium_radius as f32))
+                    .child(text.clone())
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(self.cancel.clone())
+                            .child(self.confirm.clone()),
+                    ),
+            );
+        }
+        content
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn untrusted_labels_cannot_inject_lines_or_bidi_formatting() {
+        assert_eq!(safe_text("Device\ntext\u{202e}!", 32), "Device text!");
+    }
+    #[test]
+    fn typed_input_is_bound_to_the_offered_owner_and_account() {
+        let offer = Action::AccountRealName {
+            owner: ":1.12".into(),
+            path: "/org/freedesktop/Accounts/User1000".into(),
+            uid: 1000,
+            login: "local".into(),
+            name: String::new(),
+        };
+        assert!(offer.accepts_input());
+        let supplied = offer.with_input("Display name".into());
+        assert!(supplied.matches_offer(&offer));
+        let Action::AccountRealName {
+            owner: _,
+            path,
+            uid,
+            login,
+            name,
+        } = supplied
+        else {
+            unreachable!()
+        };
+        let new_owner = Action::AccountRealName {
+            owner: ":1.13".into(),
+            path,
+            uid,
+            login,
+            name,
+        };
+        assert!(!new_owner.matches_offer(&offer));
+    }
+    #[test]
+    fn stale_device_actions_are_not_interchangeable() {
+        let offer = Action::BluetoothConnect {
+            owner: ":1.2".into(),
+            path: "/org/bluez/hci0/dev_a".into(),
+            token: 1,
+            connected: true,
+        };
+        let stale = Action::BluetoothConnect {
+            owner: ":1.2".into(),
+            path: "/org/bluez/hci0/dev_a".into(),
+            token: 2,
+            connected: true,
+        };
+        assert!(!stale.matches_offer(&offer));
+        assert!(offer.matches_offer(&offer));
+    }
+}

@@ -1,3 +1,102 @@
 # Lawn Settings
 
-Native system settings for Lawn. The initial implementation is being validated on the staging branch before integration into main.
+A native Rust 2024 settings application for Linux/Wayland, based on Lawn
+Toolkit, Lawn Framework clients and GPUI Fast. The executable is
+`lawn-settings`; application and desktop-entry ID:
+`ru.medusium.lawn.Settings`.
+
+The navigation follows the upstream Cutefish Settings taxonomy. Standard
+system services are independent of any particular Lawn or Medusa desktop
+shell. Desktop-specific pages remain navigation-only until real corresponding
+interfaces are available; no simulated settings or fake switches are presented.
+
+## Implemented source scope
+
+- NetworkManager: Wi-Fi state/scan, supported saved profile connection and
+  disconnection, private compatible Wi-Fi joins and Ethernet DHCP activation,
+  account-private saved profile settings/forget, connect/disconnect existing
+  VPN profiles, and compatible WPA2 private hotspots. Shared/unverified
+  profile editing, new plugin-specific VPN sign-in/import, and proxy
+  configuration are not implemented.
+- BlueZ: available adapter state/power and connecting/disconnecting reported
+  paired devices. PipeWire: available input/output volume, mute and default
+  device selection. UPower: reported batteries, refresh and supported charge
+  limit enable/disable. Power Profiles Daemon: reported profiles and selection.
+- timedate1: NTP and time-zone settings through normal service authorization.
+  AccountsService: read cached users and change the current local account's
+  display name only; no password, privilege or account-deletion changes.
+- Fingerprint, default apps, About, Language & Region, and licenses:
+  read-only information. No biometric enrollment/removal or MIME default
+  modifications. PackageKit offers an explicit check and update list; no
+  installing, cancelling, automatic download or automatic update.
+- General / Network categories and desktop-only sections keep their stable
+  navigation identities. Appearance/fonts/icons/cursor, Dock/Hot Corners,
+  Display, Menu Bar, Wallpaper, Notifications, Privacy, Keyboard/layout/shortcuts,
+  Mouse, Touchpad, Touchscreen, and Proxy do not yet expose desktop settings.
+
+These are implemented source capabilities, not a claim that every target
+service, hardware combination, or actual Wayland rendering has been tested.
+The initial integrated build/validation must qualify the exact source before
+the first release.
+
+## Build and package
+
+Requires Rust with edition 2024 support, the usual GPUI Wayland development
+dependencies, Mesa/Vulkan, and PipeWire development packages for native audio.
+Access to the pinned Lawn Toolkit and Lawn Framework Git repositories is
+required. Their source is not vendored. Cargo resolves their shared Toolkit
+at the same upstream revision; no patched compositor-specific GPUI backend is
+needed for an ordinary application window.
+
+```sh
+make build
+./target/release/lawn-settings
+./target/release/lawn-settings -m wlan
+./target/release/lawn-settings --module datetime
+```
+
+Run `lawn-settings --help` for all stable module identifiers. The desktop
+entry and BSD license are installed with the native executable by package staging, for example
+`make install DESTDIR=/path/to/staging`. This does not install a legacy
+`cutefish-settings` alias or change system desktop configuration.
+The existing Panel can migrate its executable path to `lawn-settings` and
+continue using the stable module names in a separate integration change.
+Network-join forwarding and mock-data switches are not supported.
+
+## Continuous integration
+
+The native CI job uses the standard Linux GitHub-hosted runner and the pinned
+Rust 1.101.0 toolchain used by Lawn Panel. It checks exact dependency identities,
+formatting, locked release compilation, pure tests and headless CLI/package
+staging. It does not manipulate live Linux service state or establish actual
+Wayland rendering or hardware validation.
+
+The first approved source commit on main, directly following the repository's
+initial README commit, may generate a missing Cargo.lock. It reports the exact
+public lock length and digest and bounded content chunks for review. Commit that
+verified lock to main and rerun locked validation before a release. All later
+commits fail if their lock is missing. CI does not write Git branches or
+publish artifacts/releases.
+
+## Trust boundaries
+
+There is no Qt dependency, new privileged settings daemon, raw shell-command
+fallback, or automatic installation of policy rules. Implemented service
+pages use the respective shared Lawn client and existing Linux service
+authentication. The graphical app runs only with matching nonzero real
+and effective user IDs; run as the logged-in ordinary user, not with sudo.
+A missing service, refused request or unavailable device
+must remain visibly distinct from success. The shell opens without any
+desktop-specific service, using the platform's light/dark appearance.
+For optional legacy locale compatibility, the pinned Toolkit may read
+`~/.config/cutefish/services.conf` and passively watch
+`org.cutefish.Services.Language` when present. Neither is required to open
+the shell; these compatibility reads do not configure the desktop. No
+privileged action runs through a shell or arbitrary child environment.
+
+The source retains the original BSD-3-Clause attribution for the upstream
+navigation taxonomy at Cutefish Settings
+`2b1163e93278c86ee4ae0370ab0e06dfc084d42d`. No upstream icon artwork is
+copied. Icons resolve through installed Adwaita when available, with the
+Toolkit's hicolor/pixmaps fallback; text navigation remains usable when
+individual icons are missing.

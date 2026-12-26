@@ -1,0 +1,18 @@
+[package]
+name = "lawn-settings"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause"
+description = "Native desktop-neutral settings application for Lawn"
+repository = "https://github.com/os-medusa/lawn-settings"
+publish = false
+
+[dependencies]
+gpui = { package = "gpui-fast", version = "=0.1.24", default-features = false }
+gpui_platform = { package = "gpui-fast-platform", version = "=0.1.24", default-features = false, features = ["wayland"] }
+lawn-toolkit = { git = "https://github.com/os-medusa/lawn-toolkit", rev = "05facb22b33c24c1bb4f5f166d25b420b448a989", default-features = false, features = ["gpui-fast", "dbus"] }
+lawn-clients = { git = "https://github.com/os-medusa/lawn-framework", rev = "874c104ccbfc2cdab816f8f2e1f47320b2c952ab", features = ["native-audio"] }
+async-channel = "=2.5.0"
+async-io = "=2.7.0"
+futures-lite = "=2.7.0"
+libc = "=0.2.192"
