@@ -139,7 +139,7 @@ pub(crate) static PAGES: [PageInfo; 36] = [
         "Dock & Desktop",
         "preferences-desktop",
         2,
-        "taskbar dock desktop corners"
+        "taskbar dock desktop corners application launcher classic fullscreen"
     ),
     entry!(
         Display,

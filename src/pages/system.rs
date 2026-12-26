@@ -3,6 +3,7 @@
 //! GPUI receives immutable observations from a bounded owner-loop worker.
 mod general;
 mod hardware;
+mod launcher;
 mod worker;
 
 use crate::navigation::Page;
@@ -76,6 +77,8 @@ pub(super) enum Action {
         name: String,
     },
     PackageCheck,
+    RefreshLaunchers,
+    SelectLauncher(lawn_launcher_selection::Variant),
 }
 
 impl Action {
@@ -192,7 +195,8 @@ pub(super) fn safe_text(value: impl AsRef<str>, max: usize) -> String {
 pub(crate) fn view(page: Page, window: &mut Window, cx: &mut App) -> Option<AnyView> {
     if !matches!(
         page,
-        Page::Bluetooth
+        Page::Dock
+            | Page::Bluetooth
             | Page::Sound
             | Page::Battery
             | Page::Power

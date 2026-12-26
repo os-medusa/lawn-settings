@@ -104,3 +104,12 @@ navigation taxonomy at Cutefish Settings
 copied. The selected Toolkit icon theme is respected instead of forcing Adwaita.
 Toolkit provides its normal icon lookup and fallbacks; text navigation remains
 usable when individual icons are missing.
+
+### Dock & Desktop: application launcher
+
+Lists the actual running/activatable Lawn Classic and FullScreen providers.
+Selecting one atomically writes `$XDG_CONFIG_HOME/medusium/ru.medusium.lawn.LauncherSelection.toml`
+(fallback `~/.config`). It changes the next Dock launcher action, does not start
+a provider, and never edits Dock pins, launcher layout or Cutefish configuration.
+If a provider is missing, install its session D-Bus activation file, then use
+**Refresh**. Other desktop integration pages may still be unavailable.

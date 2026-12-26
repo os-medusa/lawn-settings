@@ -15,7 +15,8 @@ pub(crate) fn view(page: Page, window: &mut Window, cx: &mut App) -> Option<AnyV
         Page::Wlan | Page::Ethernet | Page::Network | Page::Vpn | Page::Hotspot => {
             network::view(page, window, cx)
         }
-        Page::Bluetooth
+        Page::Dock
+        | Page::Bluetooth
         | Page::Sound
         | Page::Battery
         | Page::Power

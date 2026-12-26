@@ -2964,6 +2964,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "lawn-launcher-selection"
+version = "0.1.0"
+source = "git+https://github.com/os-medusa/lawn-launcher?rev=f995796cc854313271f74624aa1cb93cc513f188#f995796cc854313271f74624aa1cb93cc513f188"
+dependencies = [
+ "async-io",
+ "futures-lite",
+ "libc",
+ "tempfile",
+ "toml 0.9.12+spec-1.1.0",
+ "zbus 5.19.0",
+]
+
+[[package]]
 name = "lawn-settings"
 version = "0.1.0"
 dependencies = [
@@ -2973,6 +2986,7 @@ dependencies = [
  "gpui-fast",
  "gpui-fast-platform",
  "lawn-clients",
+ "lawn-launcher-selection",
  "lawn-toolkit",
  "libc",
 ]

@@ -8,6 +8,7 @@ repository = "https://github.com/os-medusa/lawn-settings"
 publish = false
 
 [dependencies]
+lawn-launcher-selection = { git = "https://github.com/os-medusa/lawn-launcher", rev = "f995796cc854313271f74624aa1cb93cc513f188", features = ["bus"] }
 gpui = { package = "gpui-fast", version = "=0.1.24", default-features = false }
 gpui_platform = { package = "gpui-fast-platform", version = "=0.1.24", default-features = false, features = ["wayland"] }
 lawn-toolkit = { git = "https://github.com/os-medusa/lawn-toolkit", rev = "edbce85d17a9bae34b53ed2b3a364877daac7b46", default-features = false, features = ["gpui-fast", "dbus"] }

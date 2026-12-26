@@ -34,6 +34,7 @@ use std::{
 
 pub(super) fn create(page: Page, ev: &Rc<EventLoop>) -> Option<Rc<dyn Source>> {
     match page {
+        Page::Dock => Some(Rc::new(super::launcher::Launcher::new())),
         Page::Datetime => Some(Rc::new(DateTime::new(ev))),
         Page::Accounts => Some(Rc::new(Accounts::new(ev))),
         Page::Softwareupdate => Some(Rc::new(Packages::new(ev))),
