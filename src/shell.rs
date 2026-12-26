@@ -4,15 +4,13 @@ use crate::{
     pages,
 };
 use gpui::{
-    AccessibleAction, AnyView, AppContext, Context, Entity, KeyDownEvent, KeyUpEvent, Render, Rgba,
-    Role, SharedString, Window, WindowAppearance, div, prelude::*, px,
+    AnyView, AppContext, Context, Entity, Render, Rgba, SharedString, Window, div, prelude::*, px,
 };
 use lawn_toolkit::ui::{
-    button::{Button, ButtonClicked},
+    controls::{Button, button_with_state},
     icon::ThemeIcon,
+    input::{FieldFrame, InputEvent, InputMode, InputState},
     scroll_view::ScrollView,
-    search_field::SearchField,
-    text_field_view::{TextFieldEvent, TextFieldView},
     theme::Theme,
 };
 
@@ -24,33 +22,6 @@ const GROUP_GAP: f32 = 16.;
 const CONTENT_MARGIN: f32 = 24.;
 const SECTION_GAP: f32 = 24.;
 
-pub(crate) fn platform_theme(appearance: WindowAppearance) -> Theme {
-    let mut theme = if matches!(
-        appearance,
-        WindowAppearance::Dark | WindowAppearance::VibrantDark
-    ) {
-        Theme::dark()
-    } else {
-        Theme::light()
-    };
-    // Keep the Toolkit palette, but do not require its default Cutefish
-    // artwork. Inspect only standard installed generic theme indexes;
-    // Toolkit still performs the actual icon lookup and fallback.
-    theme.icon_theme = if [
-        "/usr/local/share/icons/Adwaita/index.theme",
-        "/usr/share/icons/Adwaita/index.theme",
-    ]
-    .iter()
-    .any(|path| std::path::Path::new(path).is_file())
-    {
-        "Adwaita"
-    } else {
-        "hicolor"
-    }
-    .into();
-    theme
-}
-
 /// Only the current page's view is retained. A navigation change drops its
 /// entity before creating the next. Page workers must not keep a strong view
 /// handle: use weak UI ownership and close their command channel on drop.
@@ -58,57 +29,27 @@ pub(crate) fn platform_theme(appearance: WindowAppearance) -> Theme {
 /// must observe actual service state rather than assume that request failed.
 pub(crate) struct SettingsWindow {
     history: History,
-    search: Entity<TextFieldView>,
+    search: Entity<FieldFrame<InputMode>>,
     query: String,
-    back: Entity<Button>,
-    forward: Entity<Button>,
     sidebar_scroll: ScrollView,
     content_scroll: ScrollView,
     active: Option<AnyView>,
 }
 impl SettingsWindow {
     pub(crate) fn new(page: Page, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| SearchField::new("Search settings").into_view(window, cx));
-        cx.subscribe(&search, |this, field, event: &TextFieldEvent, cx| {
-            if *event == TextFieldEvent::Changed {
-                this.query = field.read(cx).field.text().to_owned();
+        let editor = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
+        let search = cx.new(|cx| FieldFrame::search(&editor, "Search settings", cx));
+        cx.subscribe(&editor, |this, field, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.query = field.read(cx).value().to_string();
                 this.sidebar_scroll = ScrollView::new();
                 cx.notify();
             }
         })
         .detach();
 
-        let back = cx.new(|_| {
-            let mut button = Button::new("Back");
-            button.set_enabled(false);
-            button
-        });
-        let forward = cx.new(|_| {
-            let mut button = Button::new("Forward");
-            button.set_enabled(false);
-            button
-        });
-        cx.subscribe_in(&back, window, |this, _, _: &ButtonClicked, window, cx| {
-            if let Some(page) = this.history.back() {
-                this.open(page, window, cx);
-            }
-        })
-        .detach();
-        cx.subscribe_in(
-            &forward,
-            window,
-            |this, _, _: &ButtonClicked, window, cx| {
-                if let Some(page) = this.history.forward() {
-                    this.open(page, window, cx);
-                }
-            },
-        )
-        .detach();
         cx.observe_window_appearance(window, |_, window, cx| {
-            let next = platform_theme(window.appearance());
-            if Theme::current(cx).dark_mode != next.dark_mode {
-                Theme::set_current(next, cx);
-            }
+            crate::appearance::sync(window.appearance(), cx);
         })
         .detach();
 
@@ -116,8 +57,6 @@ impl SettingsWindow {
             history: History::new(page),
             search,
             query: String::new(),
-            back,
-            forward,
             sidebar_scroll: ScrollView::new(),
             content_scroll: ScrollView::new(),
             active: pages::view(page, window, cx),
@@ -134,14 +73,6 @@ impl SettingsWindow {
         self.active = None;
         self.active = pages::view(page, window, cx);
         self.content_scroll = ScrollView::new();
-        self.back.update(cx, |button, cx| {
-            button.set_enabled(self.history.can_back());
-            cx.notify();
-        });
-        self.forward.update(cx, |button, cx| {
-            button.set_enabled(self.history.can_forward());
-            cx.notify();
-        });
         cx.notify();
     }
 
@@ -181,12 +112,8 @@ impl SettingsWindow {
             item.title.to_owned()
         };
         let icon = ThemeIcon::new(item.icon, 24.).element(window, cx);
-        let weak = cx.weak_entity();
-        div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(aria)
-            .tab_index(0)
+        Button::new(id)
+            .accessibility_label(aria)
             .focus_visible(move |style| style.border_color(focus))
             .border(px(1.))
             .border_color(gpui::transparent_black())
@@ -194,6 +121,7 @@ impl SettingsWindow {
             .h(px(if sidebar { SIDEBAR_ROW_HEIGHT } else { 40. }))
             .flex()
             .items_center()
+            .justify_start()
             .gap(px(8.))
             .px(px(8.))
             .rounded(px(theme.small_radius as f32))
@@ -204,21 +132,6 @@ impl SettingsWindow {
             .child(icon)
             .child(div().flex_1().min_w(px(0.)).child(item.title))
             .on_click(cx.listener(move |this, _, window, cx| this.navigate(page, window, cx)))
-            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
-                if !e.keystroke.modifiers.modified() && e.keystroke.key == "enter" {
-                    this.navigate(page, window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .on_key_up(cx.listener(move |this, e: &KeyUpEvent, window, cx| {
-                if !e.keystroke.modifiers.modified() && e.keystroke.key == "space" {
-                    this.navigate(page, window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
-                let _ = weak.update(cx, |this, cx| this.navigate(page, window, cx));
-            })
     }
 }
 impl Render for SettingsWindow {
@@ -285,8 +198,30 @@ impl Render for SettingsWindow {
             .flex()
             .items_center()
             .gap(px(8.))
-            .child(self.back.clone())
-            .child(self.forward.clone());
+            .child(
+                button_with_state("history-back", "‹", !self.history.can_back(), window, cx)
+                    .accessibility_label("Back")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if let Some(page) = this.history.back() {
+                            this.open(page, window, cx);
+                        }
+                    })),
+            )
+            .child(
+                button_with_state(
+                    "history-forward",
+                    "›",
+                    !self.history.can_forward(),
+                    window,
+                    cx,
+                )
+                .accessibility_label("Forward")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if let Some(page) = this.history.forward() {
+                        this.open(page, window, cx);
+                    }
+                })),
+            );
         let header = div()
             .w_full()
             .flex()

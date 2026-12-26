@@ -6,8 +6,9 @@ use crate::navigation::Page;
 use gpui::{AnyView, App, Context, Div, Entity, Render, Rgba, Task, Window, div, prelude::*, px};
 use lawn_clients::networkmanager::{model::Type, wifi::Security};
 use lawn_toolkit::ui::{
-    button::{Button, ButtonClicked},
+    controls::{Button, button_with_state},
     event::{HIDDEN_TEXT_HINT, SENSITIVE_DATA_HINT, TextPurpose},
+    input::{FieldFrame, InputMode, InputState},
     text_field::{EchoMode, TextField},
     text_field_view::TextFieldView,
     theme::Theme,
@@ -39,7 +40,8 @@ struct NetworkView {
     sender: async_channel::Sender<Command>,
     _events: Task<()>,
     password: Entity<TextFieldView>,
-    hot_name: Entity<TextFieldView>,
+    hot_name: Entity<InputState>,
+    hot_field: Entity<FieldFrame<InputMode>>,
     join: Option<JoinChoice>,
     forget: Option<Identity>,
 }
@@ -135,6 +137,12 @@ impl NetworkView {
                 cx.notify();
             });
         });
+        let hot_name = cx.new(|cx| {
+            InputState::new(w, cx)
+                .placeholder("Hotspot name")
+                .validate(|s, _| s.chars().count() <= 32)
+        });
+        let hot_field = cx.new(|cx| FieldFrame::input(&hot_name, "Hotspot name", cx));
         Self {
             page,
             data: None,
@@ -143,12 +151,8 @@ impl NetworkView {
             sender,
             _events: events,
             password: cx.new(|cx| TextFieldView::new(secret_field(), w, cx)),
-            hot_name: cx.new(|cx| {
-                let mut f = TextField::new("");
-                f.placeholder = "Hotspot name".into();
-                f.maximum_length = 32;
-                TextFieldView::new(f, w, cx)
-            }),
+            hot_name,
+            hot_field,
             join: None,
             forget: None,
         }
@@ -173,24 +177,21 @@ impl NetworkView {
     }
     fn button(
         &self,
+        id: impl Into<gpui::SharedString>,
         label: &str,
         enabled: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) -> Entity<Button> {
-        let b = cx.new(|_| {
-            let mut b = Button::new(label);
-            b.set_enabled(enabled);
-            b
-        });
-        cx.subscribe_in(&b, w, move |this, _, _: &ButtonClicked, w, cx| {
-            if !this.busy {
-                action(this, w, cx);
-            }
-        })
-        .detach();
-        b
+    ) -> Button {
+        let id: gpui::SharedString = id.into();
+        button_with_state(id, label, !enabled, w, cx).on_click(cx.listener(
+            move |this, _, w, cx| {
+                if enabled && !this.busy {
+                    action(this, w, cx);
+                }
+            },
+        ))
     }
     fn section(title: &str, cx: &Context<Self>) -> Div {
         let t = Theme::current(cx);
@@ -239,6 +240,7 @@ impl NetworkView {
         };
         let owner = s.owner.clone();
         let b = self.button(
+            "wifi-power",
             if on == Some(true) {
                 "Turn off Wi-Fi"
             } else {
@@ -263,6 +265,7 @@ impl NetworkView {
         );
         let owner = s.owner.clone();
         let scan = self.button(
+            "wifi-scan",
             "Scan",
             self.controls() && s.can_scan,
             w,
@@ -349,6 +352,7 @@ impl NetworkView {
                         "Disconnect"
                     };
                     row = row.child(self.button(
+                        format!("adapter-disconnect:{}", d.path),
                         label,
                         self.controls(),
                         w,
@@ -377,6 +381,7 @@ impl NetworkView {
                 let owner = s.owner.clone();
                 let device = d.path.clone();
                 row = row.child(self.button(
+                    format!("adapter-create:{}", d.path),
                     "Create & connect (DHCP)",
                     self.controls() && s.can_save,
                     w,
@@ -422,12 +427,13 @@ impl NetworkView {
     }
     fn profile_activation(
         &self,
+        source: &str,
         s: &Data,
         p: &Profile,
         device: Option<String>,
         w: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Entity<Button> {
+    ) -> Button {
         let identity = Identity::of(&s.owner, p);
         let ready = match device.as_ref() {
             Some(d) => Self::replacement(s, d),
@@ -457,6 +463,7 @@ impl NetworkView {
         // The subtitle in each row names the actual existing connection that
         // will be replaced. The command also pins that activation path.
         self.button(
+            format!("{source}:activate:{}", p.path),
             label,
             self.controls()
                 && can_switch
@@ -480,17 +487,19 @@ impl NetworkView {
     }
     fn profile_disconnect(
         &self,
+        source: &str,
         s: &Data,
         p: &Profile,
         w: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Entity<Button>> {
+    ) -> Option<Button> {
         if !p.can_use {
             return None;
         }
         let active = p.active.clone()?;
         let id = Identity::of(&s.owner, p);
         Some(self.button(
+            format!("{source}:disconnect:{}", p.path),
             if p.state == 1 {
                 "Cancel activation (disconnect)"
             } else if p.shared == Some(true) {
@@ -549,10 +558,19 @@ impl NetworkView {
             );
             let mut row = Self::row(Self::line(r.unique_name.clone(), detail));
             if let Some(p) = profile {
-                if let Some(b) = self.profile_disconnect(s, p, w, cx) {
+                if let Some(b) =
+                    self.profile_disconnect(&format!("wireless:{}", r.access_point), s, p, w, cx)
+                {
                     row = row.child(b);
                 } else if r.active_state == 4 {
-                    row = row.child(self.profile_activation(s, p, Some(r.device.clone()), w, cx));
+                    row = row.child(self.profile_activation(
+                        &format!("wireless:{}", r.access_point),
+                        s,
+                        p,
+                        Some(r.device.clone()),
+                        w,
+                        cx,
+                    ));
                 }
             } else if r.active_state == 4 {
                 let ap = Ap::of(&s.owner, r);
@@ -560,6 +578,7 @@ impl NetworkView {
                 let allowed = s.joinable.contains(&r.access_point);
                 if allowed {
                     row = row.child(self.button(
+                        format!("join:{}", r.access_point),
                         "Connect…",
                         self.controls() && s.can_save && can_switch,
                         w,
@@ -636,6 +655,7 @@ impl NetworkView {
                     .flex()
                     .gap(px(8.))
                     .child(self.button(
+                        "confirm-join",
                         "Connect & save",
                         !self.busy && can_save,
                         w,
@@ -658,11 +678,18 @@ impl NetworkView {
                             );
                         },
                     ))
-                    .child(self.button("Cancel", !self.busy, w, cx, |this, w, cx| {
-                        this.join = None;
-                        this.clear_secret(w, cx);
-                        cx.notify();
-                    })),
+                    .child(self.button(
+                        "cancel-join",
+                        "Cancel",
+                        !self.busy,
+                        w,
+                        cx,
+                        |this, w, cx| {
+                            this.join = None;
+                            this.clear_secret(w, cx);
+                            cx.notify();
+                        },
+                    )),
             ),
         )
     }
@@ -735,11 +762,11 @@ impl NetworkView {
                 }
             }
             let mut row = Self::row(Self::line(p.name.clone(), subtitle));
-            if let Some(b) = self.profile_disconnect(s, p, w, cx) {
+            if let Some(b) = self.profile_disconnect("profile", s, p, w, cx) {
                 row = row.child(b);
             } else if p.active.is_none() && !p.multiple && (p.kind == Type::Vpn || device.is_some())
             {
-                row = row.child(self.profile_activation(s, p, device, w, cx));
+                row = row.child(self.profile_activation("profile", s, p, device, w, cx));
             }
             el = el.child(row);
             if p.state == 2 {
@@ -752,6 +779,7 @@ impl NetworkView {
                 if let Some(auto) = p.autoconnect {
                     let identity = Identity::of(&s.owner, p);
                     edits = edits.child(self.button(
+                        format!("auto:{}", p.path),
                         if auto {
                             "Disable auto-connect"
                         } else {
@@ -777,6 +805,7 @@ impl NetworkView {
             if selected {
                 edits = edits
                     .child(self.button(
+                        format!("confirm-forget:{}", p.path),
                         "Confirm forget",
                         !self.busy
                             && s.can_mutate
@@ -795,13 +824,21 @@ impl NetworkView {
                             );
                         },
                     ))
-                    .child(self.button("Cancel", !self.busy, w, cx, |this, _, cx| {
-                        this.forget = None;
-                        cx.notify();
-                    }));
+                    .child(self.button(
+                        format!("cancel-forget:{}", p.path),
+                        "Cancel",
+                        !self.busy,
+                        w,
+                        cx,
+                        |this, _, cx| {
+                            this.forget = None;
+                            cx.notify();
+                        },
+                    ));
                 el=el.child("Forgetting removes this exact saved profile (including saved credentials) from NetworkManager for its permitted users.");
             } else if p.can_edit {
                 edits = edits.child(self.button(
+                    format!("forget:{}", p.path),
                     "Forget…",
                     self.controls() && p.active.is_none() && !p.multiple,
                     w,
@@ -846,15 +883,16 @@ impl NetworkView {
                 old.label()
             ));
         }
-        el.child(self.hot_name.clone())
+        el.child(self.hot_field.clone())
             .child(self.password.clone())
             .child(self.button(
+                "create-hotspot",
                 "Start hotspot & save",
                 self.controls() && s.can_save,
                 w,
                 cx,
                 move |this, w, cx| {
-                    let name = this.hot_name.read(cx).field.text().to_owned();
+                    let name = this.hot_name.read(cx).value().to_string();
                     let password = this.password.read(cx).field.text().to_owned();
                     this.clear_secret(w, cx);
                     this.send(
@@ -869,12 +907,17 @@ impl NetworkView {
                     );
                 },
             ))
-            .child(
-                self.button("Clear password", !self.busy, w, cx, |this, w, cx| {
+            .child(self.button(
+                "clear-hotspot-secret",
+                "Clear password",
+                !self.busy,
+                w,
+                cx,
+                |this, w, cx| {
                     this.clear_secret(w, cx);
                     cx.notify();
-                }),
-            )
+                },
+            ))
     }
 }
 impl Render for NetworkView {

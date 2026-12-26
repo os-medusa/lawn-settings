@@ -7,13 +7,11 @@ mod worker;
 
 use crate::navigation::Page;
 use gpui::{
-    AnyView, App, AppContext, Context, Entity, Render, Rgba, Subscription, Task, Window, div,
-    prelude::*, px,
+    AnyView, App, AppContext, Context, Entity, Render, Rgba, Task, Window, div, prelude::*, px,
 };
 use lawn_toolkit::ui::{
-    button::{Button, ButtonClicked},
-    text_field::TextField,
-    text_field_view::TextFieldView,
+    controls::{button, button_with_state},
+    input::{FieldFrame, InputMode, InputState},
     theme::Theme,
 };
 
@@ -212,24 +210,15 @@ pub(crate) fn view(page: Page, window: &mut Window, cx: &mut App) -> Option<AnyV
     Some(cx.new(|cx| SystemView::new(page, window, cx)).into())
 }
 
-struct RenderedRow {
-    title: String,
-    detail: String,
-    buttons: Vec<Entity<Button>>,
-    input: bool,
-}
 struct SystemView {
     worker: worker::Worker,
     revision: u64,
     next_request: u64,
     pending: Option<u64>,
     note: String,
-    rows: Vec<RenderedRow>,
-    subscriptions: Vec<Subscription>,
-    input: Option<Entity<TextFieldView>>,
+    rows: Vec<Row>,
+    input: Option<(Entity<InputState>, Entity<FieldFrame<InputMode>>)>,
     confirmation: Option<(u64, Action, String)>,
-    confirm: Entity<Button>,
-    cancel: Entity<Button>,
     _updates: Task<()>,
 }
 impl SystemView {
@@ -247,31 +236,19 @@ impl SystemView {
             }
         });
         let input = matches!(page, Page::Datetime | Page::Accounts).then(|| {
-            cx.new(|cx| {
-                let mut field = TextField::new("");
-                field.placeholder = if page == Page::Datetime {
-                    "IANA time zone, e.g. Europe/Paris"
-                } else {
-                    "New display name"
-                }
-                .into();
-                field.maximum_length = 128;
-                TextFieldView::new(field, window, cx)
-            })
+            let label = if page == Page::Datetime {
+                "IANA time zone, e.g. Europe/Paris"
+            } else {
+                "New display name"
+            };
+            let editor = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(label)
+                    .validate(|value, _| value.chars().count() <= 128)
+            });
+            let frame = cx.new(|cx| FieldFrame::input(&editor, label, cx));
+            (editor, frame)
         });
-        let confirm = cx.new(|_| Button::new("Confirm"));
-        let cancel = cx.new(|_| Button::new("Cancel"));
-        cx.subscribe(&confirm, |view, _, _: &ButtonClicked, cx| {
-            if let Some((revision, action, _)) = view.confirmation.take() {
-                view.send(revision, action, cx);
-            }
-        })
-        .detach();
-        cx.subscribe(&cancel, |view, _, _: &ButtonClicked, cx| {
-            view.confirmation = None;
-            cx.notify();
-        })
-        .detach();
         Self {
             worker,
             revision: 0,
@@ -279,11 +256,8 @@ impl SystemView {
             pending: None,
             note: "Loading current system state…".into(),
             rows: vec![],
-            subscriptions: vec![],
             input,
             confirmation: None,
-            confirm,
-            cancel,
             _updates: updates,
         }
     }
@@ -297,57 +271,7 @@ impl SystemView {
             self.pending = None;
         }
         self.note = observed.snapshot.note;
-        self.subscriptions.clear();
-        self.rows.clear();
-        for row in observed.snapshot.rows {
-            let mut input = false;
-            let mut buttons = Vec::new();
-            for control in row.controls {
-                input |= control.action.accepts_input();
-                let button = cx.new(|_| Button::new(control.label.clone()));
-                let action = control.action;
-                let confirmation = control.confirmation;
-                let revision = self.revision;
-                self.subscriptions.push(cx.subscribe(
-                    &button,
-                    move |view, _, _: &ButtonClicked, cx| {
-                        // A button belongs to one actual worker snapshot. No stale
-                        // click can retarget a replacement service/object.
-                        if revision != view.revision || view.pending.is_some() {
-                            return;
-                        }
-                        let action = if action.accepts_input() {
-                            let value = view
-                                .input
-                                .as_ref()
-                                .map(|field| field.read(cx).field.text().trim().to_owned())
-                                .unwrap_or_default();
-                            if value.is_empty() {
-                                view.note = "Enter a value first.".into();
-                                cx.notify();
-                                return;
-                            }
-                            action.with_input(value)
-                        } else {
-                            action.clone()
-                        };
-                        if let Some(text) = &confirmation {
-                            view.confirmation = Some((revision, action, text.clone()));
-                            cx.notify();
-                        } else {
-                            view.send(revision, action, cx);
-                        }
-                    },
-                ));
-                buttons.push(button);
-            }
-            self.rows.push(RenderedRow {
-                title: row.title,
-                detail: row.detail,
-                buttons,
-                input,
-            });
-        }
+        self.rows = observed.snapshot.rows;
         // If the actual displayed state changed during confirmation, the
         // original action cannot silently apply to a new device/transaction.
         if self
@@ -358,6 +282,34 @@ impl SystemView {
             self.confirmation = None;
         }
         cx.notify();
+    }
+    // Only the exact offered snapshot may submit an action. A click queued
+    // before a service or device replacement must not target its successor.
+    fn activate(&mut self, revision: u64, control: &Control, cx: &mut Context<Self>) {
+        if revision != self.revision || self.pending.is_some() {
+            return;
+        }
+        let action = if control.action.accepts_input() {
+            let value = self
+                .input
+                .as_ref()
+                .map(|(editor, _)| editor.read(cx).value().trim().to_owned())
+                .unwrap_or_default();
+            if value.is_empty() {
+                self.note = "Enter a value first.".into();
+                cx.notify();
+                return;
+            }
+            control.action.with_input(value)
+        } else {
+            control.action.clone()
+        };
+        if let Some(text) = &control.confirmation {
+            self.confirmation = Some((revision, action, text.clone()));
+            cx.notify();
+        } else {
+            self.send(revision, action, cx);
+        }
     }
     fn send(&mut self, revision: u64, action: Action, cx: &mut Context<Self>) {
         if self.pending.is_some() {
@@ -380,7 +332,7 @@ impl SystemView {
     }
 }
 impl Render for SystemView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::current(cx).clone();
         let text = Rgba::from(theme.text);
         let muted = Rgba::from(theme.disabled_text);
@@ -397,15 +349,26 @@ impl Render for SystemView {
         if !self.note.is_empty() {
             content = content.child(div().w_full().text_color(muted).child(self.note.clone()));
         }
-        for row in &self.rows {
+        let revision = self.revision;
+        for (row_index, row) in self.rows.iter().enumerate() {
             let mut controls = div().flex().gap(px(6.)).items_center().flex_wrap();
-            if row.input {
-                if let Some(input) = &self.input {
+            if row
+                .controls
+                .iter()
+                .any(|control| control.action.accepts_input())
+            {
+                if let Some((_, input)) = &self.input {
                     controls = controls.child(div().w_full().child(input.clone()));
                 }
             }
-            for button in &row.buttons {
-                controls = controls.child(button.clone());
+            for (index, control) in row.controls.iter().enumerate() {
+                let id = gpui::SharedString::from(format!("action:{row_index}:{index}"));
+                let button =
+                    button_with_state(id, control.label.clone(), self.pending.is_some(), w, cx);
+                let control = control.clone();
+                controls = controls.child(button.on_click(cx.listener(move |this, _, _, cx| {
+                    this.activate(revision, &control, cx);
+                })));
             }
             content = content.child(
                 div()
@@ -420,7 +383,7 @@ impl Render for SystemView {
                     .when(!row.detail.is_empty(), |el| {
                         el.child(div().w_full().text_color(muted).child(row.detail.clone()))
                     })
-                    .when(!row.buttons.is_empty(), |el| el.child(controls)),
+                    .when(!row.controls.is_empty(), |el| el.child(controls)),
             );
         }
         if let Some((_, _, text)) = &self.confirmation {
@@ -438,8 +401,32 @@ impl Render for SystemView {
                         div()
                             .flex()
                             .gap(px(8.))
-                            .child(self.cancel.clone())
-                            .child(self.confirm.clone()),
+                            .child(button("cancel", "Cancel", w, cx).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.confirmation = None;
+                                    cx.notify();
+                                },
+                            )))
+                            .child(
+                                button_with_state(
+                                    "confirm",
+                                    "Confirm",
+                                    self.pending.is_some(),
+                                    w,
+                                    cx,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        if this.revision == revision
+                                            && let Some((pending_revision, action, _)) =
+                                                this.confirmation.take()
+                                            && pending_revision == revision
+                                        {
+                                            this.send(revision, action, cx);
+                                        }
+                                    },
+                                )),
+                            ),
                     ),
             );
         }

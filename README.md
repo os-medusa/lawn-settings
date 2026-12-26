@@ -87,7 +87,11 @@ authentication. The graphical app runs only with matching nonzero real
 and effective user IDs; run as the logged-in ordinary user, not with sudo.
 A missing service, refused request or unavailable device
 must remain visibly distinct from success. The shell opens without any
-desktop-specific service, using the platform's light/dark appearance.
+desktop-specific service, using the platform's light/dark appearance. When
+`org.cutefish.Services.Appearance` is present, its theme, accent, fonts and icon
+selection are applied through Lawn Toolkit. If the service disappears,
+Settings returns to the platform appearance. No service is required or started
+by Settings to obtain a theme.
 For optional legacy locale compatibility, the pinned Toolkit may read
 `~/.config/cutefish/services.conf` and passively watch
 `org.cutefish.Services.Language` when present. Neither is required to open
@@ -97,6 +101,6 @@ privileged action runs through a shell or arbitrary child environment.
 The source retains the original BSD-3-Clause attribution for the upstream
 navigation taxonomy at Cutefish Settings
 `2b1163e93278c86ee4ae0370ab0e06dfc084d42d`. No upstream icon artwork is
-copied. Icons resolve through installed Adwaita when available, with the
-Toolkit's hicolor/pixmaps fallback; text navigation remains usable when
-individual icons are missing.
+copied. The selected Toolkit icon theme is respected instead of forcing Adwaita.
+Toolkit provides its normal icon lookup and fallbacks; text navigation remains
+usable when individual icons are missing.

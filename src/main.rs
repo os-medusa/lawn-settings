@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+mod appearance;
 mod cli;
 mod navigation;
 mod pages;
@@ -8,7 +9,7 @@ use gpui::{
     App, AppContext, AsyncApp, Bounds, WindowBackgroundAppearance, WindowBounds, WindowOptions, px,
     size,
 };
-use lawn_toolkit::ui::{application::Application, theme::Theme};
+use lawn_toolkit::ui::application::Application;
 use shell::SettingsWindow;
 use std::sync::{
     Arc,
@@ -70,7 +71,7 @@ fn run() -> Result<(), &'static str> {
     Application::default().with_id(APP_ID).run(
         gpui_platform::application(),
         move |cx: &mut App| {
-            Theme::set_current(shell::platform_theme(cx.window_appearance()), cx);
+            appearance::install(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
