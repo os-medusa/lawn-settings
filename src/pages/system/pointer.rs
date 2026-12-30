@@ -475,7 +475,7 @@ mod tests {
         let stale = Change::Adjust {
             range: Range::PointerAcceleration,
             expected: 0f64.to_bits(),
-            target: Some(-0.5f64.to_bits()),
+            target: Some((-0.5f64).to_bits()),
         };
         assert!(!stale.matches_offer(offer));
         assert!(!observed.permits(stale));
