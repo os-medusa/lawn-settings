@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! One active page owner loop. Client Rc objects never cross threads.
-use super::{Action, Snapshot, general, hardware, safe_text};
+use super::{Action, Snapshot, general, hardware, pointer, safe_text};
 use crate::navigation::Page;
 use async_channel::{Receiver, Sender};
 use lawn_toolkit::base::{
@@ -89,7 +89,9 @@ impl Worker {
                 if thread_stopped.load(Ordering::Acquire) {
                     return;
                 }
-                let source = hardware::create(page, &ev).or_else(|| general::create(page, &ev));
+                let source = hardware::create(page, &ev)
+                    .or_else(|| general::create(page, &ev))
+                    .or_else(|| pointer::create(page, &ev));
                 let Some(source) = source else {
                     let _ = out.force_send(Observation {
                         revision: 1,

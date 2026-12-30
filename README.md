@@ -29,10 +29,15 @@ interfaces are available; no simulated settings or fake switches are presented.
   read-only information. No biometric enrollment/removal or MIME default
   modifications. PackageKit offers an explicit check and update list; no
   installing, cancelling, automatic download or automatic update.
+- Mouse and Touchpad: enabled controls, scrolling, acceleration, tapping and
+  reported secondary-click support through the compositor's
+  `ru.medusium.lawn.Mouse1` and `ru.medusium.lawn.Touchpad1` session services.
+  Controls require the native Lawn services and reported device availability;
+  Settings does not read or write Cutefish preferences.
 - General / Network categories and desktop-only sections keep their stable
   navigation identities. Appearance/fonts/icons/cursor, Dock/Hot Corners,
   Display, Menu Bar, Wallpaper, Notifications, Privacy, Keyboard/layout/shortcuts,
-  Mouse, Touchpad, Touchscreen, and Proxy do not yet expose desktop settings.
+  Touchscreen and Proxy do not yet expose desktop settings.
 
 These are implemented source capabilities, not a claim that every target
 service, hardware combination, or actual Wayland rendering has been tested.

@@ -167,16 +167,20 @@ mod tests {
         assert_eq!(
             controls
                 .iter()
-                .filter(|item| item.radio_checked == Some(true))
+                .filter(|item| item.kind == super::super::ControlKind::Radio(true))
                 .count(),
             1
         );
-        assert!(controls.iter().any(|item| item.radio_checked == Some(true)
-            && item.action
-                == Action::SelectDockMaterial {
-                    expected: Material::Frosted,
-                    selected: Material::Frosted
-                }));
+        assert!(
+            controls
+                .iter()
+                .any(|item| item.kind == super::super::ControlKind::Radio(true)
+                    && item.action
+                        == Action::SelectDockMaterial {
+                            expected: Material::Frosted,
+                            selected: Material::Frosted
+                        })
+        );
         assert!(snapshot.offered(&Action::SelectDockMaterial {
             expected: Material::Frosted,
             selected: Material::Solid
