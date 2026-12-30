@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Desktop-independent settings. Only the current page retains real clients;
 //! GPUI receives immutable observations from a bounded owner-loop worker.
+mod dock_material;
 mod general;
 mod hardware;
 mod launcher;
@@ -11,7 +12,7 @@ use gpui::{
     AnyView, App, AppContext, Context, Entity, Render, Rgba, Task, Window, div, prelude::*, px,
 };
 use lawn_toolkit::ui::{
-    controls::{button, button_with_state},
+    controls::{button, button_with_state, radio},
     input::{FieldFrame, InputMode, InputState},
     theme::Theme,
 };
@@ -77,8 +78,12 @@ pub(super) enum Action {
         name: String,
     },
     PackageCheck,
-    RefreshLaunchers,
+    RefreshDock,
     SelectLauncher(lawn_launcher_selection::Variant),
+    SelectDockMaterial {
+        expected: dock_material::Material,
+        selected: dock_material::Material,
+    },
 }
 
 impl Action {
@@ -124,6 +129,7 @@ pub(super) struct Control {
     label: String,
     action: Action,
     confirmation: Option<String>,
+    radio_checked: Option<bool>,
 }
 impl Control {
     fn new(label: impl Into<String>, action: Action) -> Self {
@@ -131,6 +137,13 @@ impl Control {
             label: label.into(),
             action,
             confirmation: None,
+            radio_checked: None,
+        }
+    }
+    fn radio(label: impl Into<String>, action: Action, checked: bool) -> Self {
+        Self {
+            radio_checked: Some(checked),
+            ..Self::new(label, action)
         }
     }
     fn confirm(mut self, text: impl Into<String>) -> Self {
@@ -345,7 +358,7 @@ impl Render for SystemView {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(theme.medium_spacing as f32))
             .text_color(text);
         if self.pending.is_some() {
             content = content.child(div().w_full().text_color(muted).child("Request pending…"));
@@ -355,7 +368,11 @@ impl Render for SystemView {
         }
         let revision = self.revision;
         for (row_index, row) in self.rows.iter().enumerate() {
-            let mut controls = div().flex().gap(px(6.)).items_center().flex_wrap();
+            let mut controls = div()
+                .flex()
+                .gap(px(theme.small_spacing as f32))
+                .items_center()
+                .flex_wrap();
             if row
                 .controls
                 .iter()
@@ -367,20 +384,40 @@ impl Render for SystemView {
             }
             for (index, control) in row.controls.iter().enumerate() {
                 let id = gpui::SharedString::from(format!("action:{row_index}:{index}"));
-                let button =
-                    button_with_state(id, control.label.clone(), self.pending.is_some(), w, cx);
                 let control = control.clone();
-                controls = controls.child(button.on_click(cx.listener(move |this, _, _, cx| {
-                    this.activate(revision, &control, cx);
-                })));
+                if let Some(checked) = control.radio_checked {
+                    let weak = cx.weak_entity();
+                    controls = controls.child(
+                        radio(
+                            id,
+                            control.label.clone(),
+                            checked,
+                            self.pending.is_some(),
+                            cx,
+                        )
+                        .on_change(move |selected, _, _, cx| {
+                            if selected && !checked {
+                                let _ = weak
+                                    .update(cx, |this, cx| this.activate(revision, &control, cx));
+                            }
+                        }),
+                    );
+                } else {
+                    let button =
+                        button_with_state(id, control.label.clone(), self.pending.is_some(), w, cx);
+                    controls =
+                        controls.child(button.on_click(cx.listener(move |this, _, _, cx| {
+                            this.activate(revision, &control, cx);
+                        })));
+                }
             }
             content = content.child(
                 div()
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(px(7.))
-                    .p(px(10.))
+                    .gap(px(theme.small_spacing as f32))
+                    .p(px(theme.large_spacing as f32))
                     .rounded(px(theme.medium_radius as f32))
                     .bg(card)
                     .child(div().w_full().child(row.title.clone()))
@@ -396,15 +433,15 @@ impl Render for SystemView {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
-                    .p(px(12.))
+                    .gap(px(theme.medium_spacing as f32))
+                    .p(px(theme.large_spacing as f32))
                     .bg(card)
                     .rounded(px(theme.medium_radius as f32))
                     .child(text.clone())
                     .child(
                         div()
                             .flex()
-                            .gap(px(8.))
+                            .gap(px(theme.medium_spacing as f32))
                             .child(button("cancel", "Cancel", w, cx).on_click(cx.listener(
                                 |this, _, _, cx| {
                                     this.confirmation = None;

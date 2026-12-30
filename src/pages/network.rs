@@ -203,24 +203,38 @@ impl NetworkView {
             .p(px(t.large_spacing as f32))
             .rounded(px(t.big_radius as f32))
             .bg(Rgba::from(t.second_background))
-            .child(div().text_size(px(16.)).child(title.to_owned()))
+            .child(
+                div()
+                    .text_size(px((t.font_size() * 1.33).round() as f32))
+                    .child(title.to_owned()),
+            )
     }
-    fn line(title: String, subtitle: String) -> Div {
+    fn line(title: String, subtitle: String, cx: &Context<Self>) -> Div {
+        let theme = Theme::current(cx);
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_w(px(0.))
-            .gap(px(3.))
-            .child(div().text_size(px(14.)).child(title))
-            .child(div().text_size(px(12.)).child(subtitle))
+            .gap(px((theme.small_spacing / 2.) as f32))
+            .child(
+                div()
+                    .text_size(px((theme.font_size() * 1.17).round() as f32))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(px(theme.font_size() as f32))
+                    .text_color(Rgba::from(theme.disabled_text))
+                    .child(subtitle),
+            )
     }
-    fn row(label: Div) -> Div {
+    fn row(label: Div, cx: &Context<Self>) -> Div {
         div()
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(8.))
+            .gap(px(Theme::current(cx).medium_spacing as f32))
             .w_full()
             .child(label)
     }
@@ -281,7 +295,7 @@ impl NetworkView {
         );
         Self::section("Wireless", cx)
             .child(
-                Self::row(Self::line("Wi-Fi".into(), text.into()))
+                Self::row(Self::line("Wi-Fi".into(), text.into(), cx), cx)
                     .child(b)
                     .child(scan),
             )
@@ -323,18 +337,22 @@ impl NetworkView {
             .filter(|d| kind.is_none_or(|k| k == d.kind))
         {
             count += 1;
-            let mut row = Self::row(Self::line(
-                d.name.clone(),
-                format!(
-                    "{} · {}",
-                    if d.kind == Type::Wired {
-                        "Ethernet"
-                    } else {
-                        "Wi-Fi"
-                    },
-                    Self::device_status(d.state)
+            let mut row = Self::row(
+                Self::line(
+                    d.name.clone(),
+                    format!(
+                        "{} · {}",
+                        if d.kind == Type::Wired {
+                            "Ethernet"
+                        } else {
+                            "Wi-Fi"
+                        },
+                        Self::device_status(d.state)
+                    ),
+                    cx,
                 ),
-            ));
+                cx,
+            );
             if let Some(a) = &d.active {
                 // The adapter control must identify the actual reviewed
                 // profile as well as the activation, including its scope.
@@ -556,7 +574,7 @@ impl NetworkView {
                 },
                 extra
             );
-            let mut row = Self::row(Self::line(r.unique_name.clone(), detail));
+            let mut row = Self::row(Self::line(r.unique_name.clone(), detail, cx), cx);
             if let Some(p) = profile {
                 if let Some(b) =
                     self.profile_disconnect(&format!("wireless:{}", r.access_point), s, p, w, cx)
@@ -595,16 +613,20 @@ impl NetworkView {
                         },
                     ));
                 } else {
-                    row = row.child(div().text_size(px(12.)).child(if r.security.enterprise() {
-                        "New enterprise enrollment is not supported"
-                    } else {
-                        "New enrollment for this security or cipher is not supported"
-                    }));
+                    row = row.child(
+                        div()
+                            .text_size(px(Theme::current(cx).font_size() as f32))
+                            .child(if r.security.enterprise() {
+                                "New enterprise enrollment is not supported"
+                            } else {
+                                "New enrollment for this security or cipher is not supported"
+                            }),
+                    );
                 }
             }
             el = el.child(row);
             if r.active_state == 2 {
-                el = el.child(Self::details(r));
+                el = el.child(Self::details(r, cx));
             }
         }
         if count == 0 {
@@ -612,8 +634,13 @@ impl NetworkView {
         }
         el
     }
-    fn details(r: &Row) -> Div {
-        let mut el = div().flex().flex_col().text_size(px(12.)).gap(px(2.));
+    fn details(r: &Row, cx: &Context<Self>) -> Div {
+        let theme = Theme::current(cx);
+        let mut el = div()
+            .flex()
+            .flex_col()
+            .text_size(px(theme.font_size() as f32))
+            .gap(px((theme.small_spacing / 3.) as f32));
         for (name, value) in [
             ("Interface", &r.interface),
             ("IPv4", &r.details.ipv4_address),
@@ -761,7 +788,7 @@ impl NetworkView {
                     }
                 }
             }
-            let mut row = Self::row(Self::line(p.name.clone(), subtitle));
+            let mut row = Self::row(Self::line(p.name.clone(), subtitle, cx), cx);
             if let Some(b) = self.profile_disconnect("profile", s, p, w, cx) {
                 row = row.child(b);
             } else if p.active.is_none() && !p.multiple && (p.kind == Type::Vpn || device.is_some())
@@ -771,7 +798,7 @@ impl NetworkView {
             el = el.child(row);
             if p.state == 2 {
                 if let Some(r) = applicable.iter().find(|r| r.active_state == 2) {
-                    el = el.child(Self::details(r));
+                    el = el.child(Self::details(r, cx));
                 }
             }
             let mut edits = div().flex().gap(px(8.));
@@ -932,8 +959,8 @@ impl Render for NetworkView {
             .child(
                 div()
                     .rounded(px(theme.medium_radius as f32))
-                    .p(px(10.))
-                    .text_size(px(13.))
+                    .p(px(theme.large_spacing as f32))
+                    .text_size(px(theme.font_size() as f32))
                     .bg(Rgba::from(theme.second_background))
                     .child(self.notice.clone()),
             );

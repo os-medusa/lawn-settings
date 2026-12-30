@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Selection, not launcher activation. The worker reads real session-bus
-//! registrations once on entry or explicit refresh, never starts either UI.
+//! The Dock & Desktop page selects preferences without starting either UI.
+//! The Dock CLI owns its material; LauncherSelection owns its provider.
 use super::{
     Action, Control, Row, Snapshot,
+    dock_material::{self, Material},
     worker::{RequestGate, Source},
 };
 use lawn_launcher_selection::{self as prefs, Variant};
@@ -12,6 +13,7 @@ use std::cell::RefCell;
 struct Observed {
     saved: Result<Option<Variant>, String>,
     available: Result<[bool; 2], String>,
+    material: Result<Material, String>,
 }
 impl Observed {
     fn read() -> Self {
@@ -21,7 +23,11 @@ impl Observed {
             .and_then(|bus| {
                 async_io::block_on(prefs::bus::registered(bus.native())).map_err(|e| e.to_string())
             });
-        Self { saved, available }
+        Self {
+            saved,
+            available,
+            material: dock_material::read(),
+        }
     }
 }
 
@@ -38,7 +44,7 @@ impl Source for Launcher {
     fn snapshot(&self) -> Snapshot {
         let state = self.0.borrow();
         let mut page = Snapshot::note(
-            "Choose the application launcher opened by Lawn Dock. Your pinned applications and launcher layout are not changed.",
+            "Choose the Dock material and the application launcher. Your pinned applications and launcher layout are not changed.",
         );
         let current = match &state.saved {
             Ok(Some(p)) => format!("{} (selected)", p.title()),
@@ -47,7 +53,7 @@ impl Source for Launcher {
         };
         page = page.row(
             Row::new("Application launcher", current)
-                .control(Control::new("Refresh", Action::RefreshLaunchers)),
+                .control(Control::new("Refresh", Action::RefreshDock)),
         );
         for (idx, provider) in Variant::ALL.into_iter().enumerate() {
             let registered = state.available.as_ref().ok().map(|a| a[idx]);
@@ -70,12 +76,47 @@ impl Source for Launcher {
             }
             page = page.row(row);
         }
-        page
+        let mut material = Row::new("Dock material", match &state.material {
+            Ok(current) => format!("Saved: {}. Glass refracts the backdrop; frosted glass softens it; solid uses the system theme.", current.title()),
+            Err(error) => error.clone(),
+        }).control(Control::new("Refresh", Action::RefreshDock));
+        if let Ok(current) = state.material.as_ref() {
+            for selected in Material::ALL {
+                material = material.control(Control::radio(
+                    selected.title(),
+                    Action::SelectDockMaterial {
+                        expected: *current,
+                        selected,
+                    },
+                    *current == selected,
+                ));
+            }
+        }
+        page.row(material)
     }
     fn request(&self, action: Action, gate: &RequestGate<'_>) -> Result<String, String> {
-        if action == Action::RefreshLaunchers {
+        if action == Action::RefreshDock {
             self.refresh();
-            return Ok("Launcher registrations refreshed.".into());
+            return Ok("Dock and launcher preferences refreshed.".into());
+        }
+        if let Action::SelectDockMaterial { expected, selected } = action {
+            let actual = dock_material::read();
+            self.0.borrow_mut().material = actual.clone();
+            if actual? != expected {
+                return Err("Dock material changed. Review the current choice.".into());
+            }
+            if selected == expected {
+                return Ok("Dock material is already selected.".into());
+            }
+            gate.require_open()?;
+            let result = dock_material::write(selected);
+            let saved = dock_material::read();
+            self.0.borrow_mut().material = saved.clone();
+            result?;
+            if saved? != selected {
+                return Err("The saved Dock material changed. Review the current choice.".into());
+            }
+            return Ok(format!("{} saved as the Dock material.", selected.title()));
         }
         let Action::SelectLauncher(provider) = action else {
             return Err("Unsupported action.".into());
@@ -107,5 +148,49 @@ impl Source for Launcher {
             "{} will open on the next Dock launcher click.",
             provider.title()
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn dock_choices_follow_real_material_independently_of_launcher_bus() {
+        let state = Observed {
+            saved: Ok(None),
+            available: Err("No session bus".into()),
+            material: Ok(Material::Frosted),
+        };
+        let source = Launcher(RefCell::new(state));
+        let snapshot = source.snapshot();
+        let controls = &snapshot.rows.last().unwrap().controls;
+        assert_eq!(
+            controls
+                .iter()
+                .filter(|item| item.radio_checked == Some(true))
+                .count(),
+            1
+        );
+        assert!(controls.iter().any(|item| item.radio_checked == Some(true)
+            && item.action
+                == Action::SelectDockMaterial {
+                    expected: Material::Frosted,
+                    selected: Material::Frosted
+                }));
+        assert!(snapshot.offered(&Action::SelectDockMaterial {
+            expected: Material::Frosted,
+            selected: Material::Solid
+        }));
+        assert!(!snapshot.offered(&Action::SelectDockMaterial {
+            expected: Material::Glass,
+            selected: Material::Solid
+        }));
+        source.0.borrow_mut().material = Err("Lawn Dock is not installed.".into());
+        let unavailable = source.snapshot();
+        assert!(!unavailable.offered(&Action::SelectDockMaterial {
+            expected: Material::Frosted,
+            selected: Material::Solid
+        }));
+        assert!(unavailable.offered(&Action::RefreshDock));
     }
 }

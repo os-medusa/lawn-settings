@@ -71,12 +71,9 @@ formatting, locked release compilation, pure tests and headless CLI/package
 staging. It does not manipulate live Linux service state or establish actual
 Wayland rendering or hardware validation.
 
-The first approved source commit on main, directly following the repository's
-initial README commit, may generate a missing Cargo.lock. It reports the exact
-public lock length and digest and bounded content chunks for review. Commit that
-verified lock to main and rerun locked validation before a release. All later
-commits fail if their lock is missing. CI does not write Git branches or
-publish artifacts/releases.
+CI on main and develop requires the committed Cargo.lock and verifies that
+its exact Toolkit, Framework and LauncherSelection sources match Cargo.toml.
+CI does not write Git branches or publish releases.
 
 ## Trust boundaries
 
@@ -105,7 +102,7 @@ copied. The selected Toolkit icon theme is respected instead of forcing Adwaita.
 Toolkit provides its normal icon lookup and fallbacks; text navigation remains
 usable when individual icons are missing.
 
-### Dock & Desktop: application launcher
+### Dock & Desktop
 
 Lists the actual running/activatable Lawn Classic and FullScreen providers.
 Selecting one atomically writes `$XDG_CONFIG_HOME/medusium/ru.medusium.lawn.LauncherSelection.toml`
@@ -113,3 +110,8 @@ Selecting one atomically writes `$XDG_CONFIG_HOME/medusium/ru.medusium.lawn.Laun
 a provider, and never edits Dock pins, launcher layout or Cutefish configuration.
 If a provider is missing, install its session D-Bus activation file, then use
 **Refresh**. Other desktop integration pages may still be unavailable.
+
+The Dock material selector uses Lawn Dock’s `--material` CLI to read and save
+Glass, Frosted glass or Solid. It does not write Dock TOML independently.
+If the installed Dock lacks material support, the selector reports that
+state without substituting a default.
