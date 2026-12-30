@@ -4,6 +4,7 @@
 mod dock_material;
 mod general;
 mod hardware;
+mod keyboard;
 mod launcher;
 mod pointer;
 mod worker;
@@ -88,6 +89,11 @@ pub(super) enum Action {
         expected: dock_material::Material,
         selected: dock_material::Material,
     },
+    RefreshKeyboard,
+    Keyboard {
+        owner: String,
+        change: keyboard::Change,
+    },
     RefreshPointer(pointer::Device),
     Pointer {
         owner: String,
@@ -100,6 +106,7 @@ impl Action {
     fn accepts_input(&self) -> bool {
         matches!(self, Self::Zone { zone, .. } if zone.is_empty())
             || matches!(self, Self::AccountRealName { name, .. } if name.is_empty())
+            || matches!(self, Self::Keyboard {change,..} if change.accepts_input())
     }
     fn with_input(&self, input: String) -> Self {
         match self {
@@ -120,12 +127,22 @@ impl Action {
                 login: login.clone(),
                 name: input,
             },
+            Self::Keyboard { owner, change } if change.accepts_input() => Self::Keyboard {
+                owner: owner.clone(),
+                change: change.with_input(input),
+            },
             _ => self.clone(),
         }
     }
-    fn range(&self) -> Option<(pointer::Range, f64)> {
+    fn range(&self) -> Option<(SliderRange, f64)> {
         if let Self::Pointer { change, .. } = self {
-            change.range()
+            change
+                .range()
+                .map(|(range, value)| (SliderRange::Pointer(range), value))
+        } else if let Self::Keyboard { change, .. } = self {
+            change
+                .range()
+                .map(|(range, value)| (SliderRange::Keyboard(range), value))
         } else {
             None
         }
@@ -142,11 +159,26 @@ impl Action {
                 device: *device,
                 change: change.with_value(value)?,
             })
+        } else if let Self::Keyboard { owner, change } = self {
+            Some(Self::Keyboard {
+                owner: owner.clone(),
+                change: change.with_range(value)?,
+            })
         } else {
             None
         }
     }
     fn matches_offer(&self, offer: &Self) -> bool {
+        if let (
+            Self::Keyboard { owner, change },
+            Self::Keyboard {
+                owner: old,
+                change: offered,
+            },
+        ) = (self, offer)
+        {
+            return owner == old && change.matches_offer(offered);
+        }
         if let (
             Self::Pointer {
                 owner,
@@ -169,6 +201,26 @@ impl Action {
             (Self::Zone {owner, zone}, Self::Zone {owner: actual, zone: empty})
             if owner == actual && !zone.is_empty() && empty.is_empty())
             || matches!((self, offer), (Self::AccountRealName {owner,path,uid,login,name}, Self::AccountRealName {owner:actual,path:p,uid:u,login:l,name:empty}) if owner == actual && path == p && uid == u && login == l && !name.is_empty() && empty.is_empty())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SliderRange {
+    Pointer(pointer::Range),
+    Keyboard(keyboard::RepeatRange),
+}
+impl SliderRange {
+    fn bounds(self) -> (f64, f64, f64) {
+        match self {
+            Self::Pointer(r) => r.bounds(),
+            Self::Keyboard(r) => r.bounds(),
+        }
+    }
+    fn display(self, v: f64) -> String {
+        match self {
+            Self::Pointer(r) => r.display(v),
+            Self::Keyboard(r) => r.display(v),
+        }
     }
 }
 
@@ -290,6 +342,8 @@ pub(crate) fn view(page: Page, window: &mut Window, cx: &mut App) -> Option<AnyV
             | Page::Licenses
             | Page::Mouse
             | Page::Touchpad
+            | Page::Keyboard
+            | Page::Keyboardlayout
     ) {
         return None;
     }
@@ -322,20 +376,23 @@ impl SystemView {
                 }
             }
         });
-        let input = matches!(page, Page::Datetime | Page::Accounts).then(|| {
-            let label = if page == Page::Datetime {
-                "IANA time zone, e.g. Europe/Paris"
-            } else {
-                "New display name"
-            };
-            let editor = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(label)
-                    .validate(|value, _| value.chars().count() <= 128)
+        let input =
+            matches!(page, Page::Datetime | Page::Accounts | Page::Keyboardlayout).then(|| {
+                let label = if page == Page::Datetime {
+                    "IANA time zone, e.g. Europe/Paris"
+                } else if page == Page::Keyboardlayout {
+                    "XKB layout ID (e.g. us-dvorak)"
+                } else {
+                    "New display name"
+                };
+                let editor = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(label)
+                        .validate(|value, _| value.chars().count() <= 128)
+                });
+                let frame = cx.new(|cx| FieldFrame::input(&editor, label, cx));
+                (editor, frame)
             });
-            let frame = cx.new(|cx| FieldFrame::input(&editor, label, cx));
-            (editor, frame)
-        });
         Self {
             worker,
             revision: 0,

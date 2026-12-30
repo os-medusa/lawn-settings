@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! One active page owner loop. Client Rc objects never cross threads.
-use super::{Action, Snapshot, general, hardware, pointer, safe_text};
+use super::{Action, Snapshot, general, hardware, keyboard, pointer, safe_text};
 use crate::navigation::Page;
 use async_channel::{Receiver, Sender};
+use futures_lite::StreamExt;
 use lawn_toolkit::base::{
-    dbus::{Connection, NameWatch},
+    dbus::{Connection, NameWatch, Proxy, Slot},
+    dbus_types::VariantMap,
     event_loop::{EventLoop, LoopHandle},
 };
 use std::{
@@ -14,6 +16,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 pub(super) trait Source {
@@ -91,7 +94,8 @@ impl Worker {
                 }
                 let source = hardware::create(page, &ev)
                     .or_else(|| general::create(page, &ev))
-                    .or_else(|| pointer::create(page, &ev));
+                    .or_else(|| pointer::create(page, &ev))
+                    .or_else(|| keyboard::create(page, &ev));
                 let Some(source) = source else {
                     let _ = out.force_send(Observation {
                         revision: 1,
@@ -288,6 +292,143 @@ impl Owner {
             return Err("Service owner changed.".into());
         }
         Ok(bus)
+    }
+}
+
+/// An observed, typed preference service on the session bus. Install the
+/// exact-owner signal match before reading; invalidate cached state on owner
+/// replacement, and re-check the unique owner before requests.
+pub(super) struct Remote<T> {
+    owner: Owner,
+    service: &'static str,
+    path: &'static str,
+    ev: Rc<EventLoop>,
+    decode: Box<dyn Fn(&VariantMap) -> Result<T, String>>,
+    dirty: Arc<AtomicBool>,
+    state: RefCell<Option<RemoteState<T>>>,
+}
+struct RemoteState<T> {
+    owner: String,
+    observed: Result<T, String>,
+    watch: Option<RemoteWatch>,
+}
+struct RemoteWatch {
+    _slot: Slot,
+    alive: Arc<AtomicBool>,
+}
+impl<T: Clone> Remote<T> {
+    pub(super) fn new(
+        ev: &Rc<EventLoop>,
+        service: &'static str,
+        path: &'static str,
+        decode: impl Fn(&VariantMap) -> Result<T, String> + 'static,
+    ) -> Self {
+        Self {
+            owner: Owner::new(ev, Connection::session().ok(), service),
+            service,
+            path,
+            ev: ev.clone(),
+            decode: Box::new(decode),
+            dirty: Arc::new(AtomicBool::new(true)),
+            state: RefCell::new(None),
+        }
+    }
+    pub(super) fn proxy(&self, owner: &str) -> Result<Proxy, String> {
+        let mut p = self
+            .owner
+            .exact(owner)?
+            .proxy(owner, self.path, self.service);
+        p.set_timeout(Duration::from_secs(3));
+        Ok(p)
+    }
+    fn read(&self, owner: &str) -> Result<T, String> {
+        let props = async_io::block_on(self.proxy(owner)?.get_all())
+            .map_err(|_| "Cannot read compositor preferences.")?;
+        self.owner.exact(owner)?;
+        (self.decode)(&props)
+    }
+    pub(super) fn fresh(&self, owner: &str) -> Result<T, String> {
+        let result = self.read(owner);
+        if let Some(state) = self
+            .state
+            .borrow_mut()
+            .as_mut()
+            .filter(|s| s.owner == owner)
+        {
+            state.observed = result.clone();
+        }
+        result
+    }
+    fn subscribe(&self, owner: &str) -> Result<RemoteWatch, String> {
+        let bus = self.owner.exact(owner)?;
+        let mut stream = async_io::block_on(self.proxy(owner)?.signals(None))
+            .map_err(|_| "Cannot watch compositor preferences.")?;
+        let dirty = self.dirty.clone();
+        let wake = self.ev.handle();
+        let alive = Arc::new(AtomicBool::new(true));
+        let running = alive.clone();
+        let slot = bus.spawn(async move {
+            while let Some(msg) = stream.next().await {
+                if msg
+                    .header()
+                    .member()
+                    .is_some_and(|m| m.as_str().ends_with("Changed"))
+                {
+                    dirty.store(true, Ordering::Release);
+                    let _ = wake.post(|_| {});
+                }
+            }
+            running.store(false, Ordering::Release);
+            dirty.store(true, Ordering::Release);
+            let _ = wake.post(|_| {});
+        });
+        Ok(RemoteWatch { _slot: slot, alive })
+    }
+    pub(super) fn observe(&self, force: bool) -> Result<(String, T), String> {
+        let Some(owner) = self.owner.current() else {
+            self.state.replace(None);
+            return Err("Native Lawn compositor service unavailable.".into());
+        };
+        let replaced = self
+            .state
+            .borrow()
+            .as_ref()
+            .is_none_or(|s| s.owner != owner);
+        if replaced {
+            self.state.replace(None);
+            self.dirty.store(true, Ordering::Release);
+        }
+        if force {
+            self.dirty.store(true, Ordering::Release);
+        }
+        if self.dirty.swap(false, Ordering::AcqRel) {
+            let need_watch = self.state.borrow().as_ref().is_none_or(|s| {
+                s.watch
+                    .as_ref()
+                    .is_none_or(|w| !w.alive.load(Ordering::Acquire))
+            });
+            if need_watch {
+                let (observed, watch) = match self.subscribe(&owner) {
+                    Ok(watch) => (self.read(&owner), Some(watch)),
+                    Err(e) => (Err(e), None),
+                };
+                self.state.replace(Some(RemoteState {
+                    owner: owner.clone(),
+                    observed,
+                    watch,
+                }));
+            } else {
+                let _ = self.fresh(&owner);
+            }
+        }
+        self.state
+            .borrow()
+            .as_ref()
+            .filter(|s| s.owner == owner)
+            .ok_or("Compositor preferences unavailable.".to_owned())?
+            .observed
+            .clone()
+            .map(|v| (owner, v))
     }
 }
 

@@ -4,25 +4,11 @@
 //! to the exact current owner; it never edits compositor configuration files.
 use super::{
     Action, Control, Row, Snapshot,
-    worker::{Owner, RequestGate, Source},
+    worker::{Remote, RequestGate, Source},
 };
 use crate::navigation::Page;
-use futures_lite::StreamExt;
-use lawn_toolkit::base::{
-    dbus::{Connection, Proxy, Slot},
-    dbus_types::VariantMap,
-    event_loop::EventLoop,
-};
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    rc::Rc,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+use lawn_toolkit::base::{dbus_types::VariantMap, event_loop::EventLoop};
+use std::{collections::BTreeMap, rc::Rc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Device {
@@ -67,11 +53,6 @@ impl Device {
             Self::Mouse => &[Range::PointerAcceleration],
             Self::Touchpad => &[Range::PointerAcceleration, Range::ScrollSpeed],
         }
-    }
-    fn proxy(self, bus: &Connection, owner: &str) -> Proxy {
-        let mut proxy = bus.proxy(owner, self.path(), self.service());
-        proxy.set_timeout(Duration::from_secs(3));
-        proxy
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -365,168 +346,37 @@ pub(super) fn create(page: Page, ev: &Rc<EventLoop>) -> Option<Rc<dyn Source>> {
     };
     Some(Rc::new(Pointer::new(device, ev)))
 }
-struct Watch {
-    _slot: Slot,
-    alive: Arc<AtomicBool>,
-}
-struct State {
-    owner: String,
-    observed: Result<Observed, String>,
-    watch: Option<Watch>,
-}
 struct Pointer {
     device: Device,
-    bus: Option<Connection>,
-    owner: Owner,
-    ev: Rc<EventLoop>,
-    dirty: Arc<AtomicBool>,
-    state: RefCell<Option<State>>,
+    remote: Remote<Observed>,
 }
 impl Pointer {
     fn new(device: Device, ev: &Rc<EventLoop>) -> Self {
-        let bus = Connection::session().ok();
         Self {
             device,
-            bus: bus.clone(),
-            owner: Owner::new(ev, bus, device.service()),
-            ev: ev.clone(),
-            dirty: Arc::new(AtomicBool::new(true)),
-            state: RefCell::new(None),
-        }
-    }
-    fn read(&self, owner: &str) -> Result<Observed, String> {
-        let bus = self.owner.exact(owner)?;
-        let proxy = self.device.proxy(bus, owner);
-        let props = async_io::block_on(proxy.get_all())
-            .map_err(|_| "Cannot read compositor input preferences.")?;
-        self.owner.exact(owner)?;
-        Observed::read(self.device, &props)
-    }
-    fn subscribe(&self, owner: &str) -> Result<Watch, String> {
-        let bus = self.owner.exact(owner)?;
-        let proxy = self.device.proxy(bus, owner);
-        // Install the exact-owner signal match before the first GetAll.
-        let mut stream = async_io::block_on(proxy.signals(None))
-            .map_err(|_| "Cannot watch compositor input preferences.")?;
-        let dirty = self.dirty.clone();
-        let wake = self.ev.handle();
-        let alive = Arc::new(AtomicBool::new(true));
-        let task_alive = alive.clone();
-        let slot = bus.spawn(async move {
-            while let Some(message) = stream.next().await {
-                let member = message.header().member().map(|m| m.as_str().to_owned());
-                if member
-                    .as_deref()
-                    .is_some_and(|name| name.ends_with("Changed"))
-                {
-                    dirty.store(true, Ordering::Release);
-                    let _ = wake.post(|_| {});
-                }
-            }
-            task_alive.store(false, Ordering::Release);
-            dirty.store(true, Ordering::Release);
-            let _ = wake.post(|_| {});
-        });
-        Ok(Watch { _slot: slot, alive })
-    }
-    fn refresh(&self) {
-        let Some(owner) = self.owner.current() else {
-            self.state.replace(None);
-            return;
-        };
-        let replaced = self
-            .state
-            .borrow()
-            .as_ref()
-            .is_none_or(|s| s.owner != owner);
-        if replaced {
-            self.state.replace(None);
-            self.dirty.store(true, Ordering::Release);
-        }
-        if !self.dirty.swap(false, Ordering::AcqRel) {
-            return;
-        }
-        let needs_signal = self.state.borrow().as_ref().is_none_or(|s| {
-            s.watch
-                .as_ref()
-                .is_none_or(|w| !w.alive.load(Ordering::Acquire))
-        });
-        if needs_signal {
-            match self.subscribe(&owner) {
-                Ok(slot) => {
-                    self.state.replace(Some(State {
-                        owner: owner.clone(),
-                        observed: self.read(&owner),
-                        watch: Some(slot),
-                    }));
-                }
-                Err(err) => {
-                    self.state.replace(Some(State {
-                        owner,
-                        observed: Err(err),
-                        watch: None,
-                    }));
-                }
-            }
-        } else {
-            let next = self.read(&owner);
-            if let Some(state) = self.state.borrow_mut().as_mut() {
-                state.observed = next;
-            }
-        }
-    }
-    fn cache(&self, owner: &str, observed: Result<Observed, String>) {
-        if let Some(state) = self
-            .state
-            .borrow_mut()
-            .as_mut()
-            .filter(|s| s.owner == owner)
-        {
-            state.observed = observed;
+            remote: Remote::new(ev, device.service(), device.path(), move |p| {
+                Observed::read(device, p)
+            }),
         }
     }
 }
 impl Source for Pointer {
     fn snapshot(&self) -> Snapshot {
-        self.refresh();
-        let state = self.state.borrow();
-        match state.as_ref() {
-            Some(State {
-                owner,
-                observed: Ok(current),
-                ..
-            }) => current.snapshot(self.device, owner),
-            _ => {
-                let reason = match state.as_ref() {
-                    Some(State {
-                        observed: Err(err), ..
-                    }) => err.clone(),
-                    _ if self.bus.is_none() => "Session D-Bus unavailable.".into(),
-                    _ => format!("{} compositor service unavailable.", self.device.title()),
-                };
-                Snapshot::note(reason).row(
-                    Row::new(
-                        self.device.title(),
-                        "Current input settings are unavailable.",
-                    )
-                    .control(Control::new("Refresh", Action::RefreshPointer(self.device))),
+        match self.remote.observe(false) {
+            Ok((owner, current)) => current.snapshot(self.device, &owner),
+            Err(reason) => Snapshot::note(reason).row(
+                Row::new(
+                    self.device.title(),
+                    "Current input settings are unavailable.",
                 )
-            }
+                .control(Control::new("Refresh", Action::RefreshPointer(self.device))),
+            ),
         }
     }
     fn request(&self, action: Action, gate: &RequestGate<'_>) -> Result<String, String> {
         if action == Action::RefreshPointer(self.device) {
-            self.dirty.store(true, Ordering::Release);
-            self.refresh();
-            return match self.state.borrow().as_ref() {
-                Some(State {
-                    observed: Ok(_), ..
-                }) => Ok("Input preferences refreshed.".into()),
-                Some(State {
-                    observed: Err(err), ..
-                }) => Err(err.clone()),
-                None => Err("Compositor input service unavailable.".into()),
-            };
+            self.remote.observe(true)?;
+            return Ok("Input preferences refreshed.".into());
         }
         let Action::Pointer {
             owner,
@@ -539,14 +389,11 @@ impl Source for Pointer {
         if device != self.device {
             return Err("Input device changed.".into());
         }
-        let fresh = self.read(&owner);
-        self.cache(&owner, fresh.clone());
-        let fresh = fresh?;
+        let fresh = self.remote.fresh(&owner)?;
         if !fresh.permits(change) {
             return Err("Input settings changed. Review the current values.".into());
         }
-        let bus = self.owner.exact(&owner)?;
-        let proxy = self.device.proxy(bus, &owner);
+        let proxy = self.remote.proxy(&owner)?;
         gate.require_open()?;
         let result = match change {
             Change::Toggle { flag, expected } => {
@@ -559,8 +406,7 @@ impl Source for Pointer {
             } => proxy.call_blocking::<_, ()>(range.setter(), &(f64::from_bits(target),)),
             _ => return Err("No input value submitted.".into()),
         };
-        let observed = self.read(&owner);
-        self.cache(&owner, observed.clone());
+        let observed = self.remote.fresh(&owner);
         if result.is_err() {
             return Err("Compositor rejected or did not confirm the input request.".into());
         }

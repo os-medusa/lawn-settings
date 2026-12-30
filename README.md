@@ -34,9 +34,13 @@ interfaces are available; no simulated settings or fake switches are presented.
   `ru.medusium.lawn.Mouse1` and `ru.medusium.lawn.Touchpad1` session services.
   Controls require the native Lawn services and reported device availability;
   Settings does not read or write Cutefish preferences.
+- Keyboard: repeat delay/interval, ordered XKB layouts, active layout,
+  switching shortcut and shortcut convention through `ru.medusium.lawn.Keyboard1`.
+  Add/remove/reorder up to four layouts using compositor validation. Input method
+  and custom shortcut editing are not implemented here yet.
 - General / Network categories and desktop-only sections keep their stable
   navigation identities. Appearance/fonts/icons/cursor, Dock/Hot Corners,
-  Display, Menu Bar, Wallpaper, Notifications, Privacy, Keyboard/layout/shortcuts,
+  Display, Menu Bar, Wallpaper, Notifications, Privacy, Keyboard Shortcuts,
   Touchscreen and Proxy do not yet expose desktop settings.
 
 These are implemented source capabilities, not a claim that every target

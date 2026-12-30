@@ -29,7 +29,9 @@ pub(crate) fn view(page: Page, window: &mut Window, cx: &mut App) -> Option<AnyV
         | Page::Language
         | Page::Licenses
         | Page::Mouse
-        | Page::Touchpad => system::view(page, window, cx),
+        | Page::Touchpad
+        | Page::Keyboard
+        | Page::Keyboardlayout => system::view(page, window, cx),
         _ => None,
     }
 }
