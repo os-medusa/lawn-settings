@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 use crate::{
     navigation::{History, Page, visible},
     pages,

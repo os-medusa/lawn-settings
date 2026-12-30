@@ -59,6 +59,8 @@ Run `lawn-settings --help` for all stable module identifiers. The desktop
 entry and BSD license are installed with the native executable by package staging, for example
 `make install DESTDIR=/path/to/staging`. This does not install a legacy
 `cutefish-settings` alias or change system desktop configuration.
+Historical per-source SPDX notices are retained in [SOURCE-NOTICES.txt](SOURCE-NOTICES.txt),
+with their original paths; the complete BSD license and package layout remain unchanged.
 The existing Panel can migrate its executable path to `lawn-settings` and
 continue using the stable module names in a separate integration change.
 Network-join forwarding and mock-data switches are not supported.

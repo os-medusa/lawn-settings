@@ -1,0 +1,30 @@
+Lawn Settings source-license notices
+
+The following original source notices are retained verbatim here, associated
+with their original paths, rather than repeated in each source file. They
+record the original notices as they appeared in the source, including
+upstream attribution; they are not a statement of authorship of the Rust
+implementation. The BSD-3-Clause grant and full copyright/license notices
+in LICENSE and LICENSES/ remain unchanged.
+
+Paths:
+  src/navigation.rs
+Original notice:
+// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
+
+Paths:
+  src/appearance.rs
+  src/cli.rs
+  src/main.rs
+  src/pages/mod.rs
+  src/pages/network.rs
+  src/pages/network/worker.rs
+  src/pages/system.rs
+  src/pages/system/general.rs
+  src/pages/system/hardware.rs
+  src/pages/system/launcher.rs
+  src/pages/system/worker.rs
+  src/shell.rs
+Original notice:
+// SPDX-License-Identifier: BSD-3-Clause

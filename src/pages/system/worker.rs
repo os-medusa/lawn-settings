@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 //! One active page owner loop. Client Rc objects never cross threads.
 use super::{Action, Snapshot, general, hardware, safe_text};
 use crate::navigation::Page;

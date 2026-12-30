@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 //! System services and standard user preferences. No desktop shell settings
 //! are synthesized, and opening a page never starts an update/enrollment.
 use super::{

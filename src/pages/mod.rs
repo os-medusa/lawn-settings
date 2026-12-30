@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 //! The page dispatcher is the only connection between navigation and
 //! independent typed desktop-service clients.
 mod network;

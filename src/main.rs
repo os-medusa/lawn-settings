@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 mod appearance;
 mod cli;
 mod navigation;

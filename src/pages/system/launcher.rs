@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 //! Selection, not launcher activation. The worker reads real session-bus
 //! registrations once on entry or explicit refresh, never starts either UI.
 use super::{

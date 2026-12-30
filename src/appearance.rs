@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 //! Optional desktop appearance. Without an owner, or while waiting for a
 //! reply, use the platform's light/dark mode and the Toolkit's icon lookup.
 use gpui::{App, Global, WindowAppearance};

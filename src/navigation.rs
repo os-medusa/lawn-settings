@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! The upstream settings taxonomy and stable module names, independent of
 //! hardware discovery, a compositor service, or a live connection.
 

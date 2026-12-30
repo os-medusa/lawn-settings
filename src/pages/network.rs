@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 //! Network settings pages. All state comes from the live Lawn Framework
 //! NetworkManager monitor; mutations are explicit requests to that service.
 mod worker;

@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 //! Real hardware/service clients only. No compositor preferences, automatic
 //! pairing agent registration, speculative audio values or direct sysfs writes.
 use super::{

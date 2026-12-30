@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 //! NetworkManager's existing Lawn client and event loop, confined to one worker.
 //! Only owned, secret-free display data crosses back to the GPUI thread.
 use async_channel::{Receiver, Sender};
