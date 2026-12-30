@@ -15,6 +15,7 @@ pub(crate) fn view(page: Page, window: &mut Window, cx: &mut App) -> Option<AnyV
             network::view(page, window, cx)
         }
         Page::Dock
+        | Page::Display
         | Page::Bluetooth
         | Page::Sound
         | Page::Battery
@@ -26,7 +27,11 @@ pub(crate) fn view(page: Page, window: &mut Window, cx: &mut App) -> Option<AnyV
         | Page::Softwareupdate
         | Page::Defaultapps
         | Page::Language
-        | Page::Licenses => system::view(page, window, cx),
+        | Page::Licenses
+        | Page::Mouse
+        | Page::Touchpad
+        | Page::Keyboard
+        | Page::Keyboardlayout => system::view(page, window, cx),
         _ => None,
     }
 }

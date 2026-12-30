@@ -1,19 +1,26 @@
 //! Desktop-independent settings. Only the current page retains real clients;
 //! GPUI receives immutable observations from a bounded owner-loop worker.
+mod display;
+mod dock_material;
 mod general;
 mod hardware;
+mod keyboard;
 mod launcher;
+mod pointer;
 mod worker;
 
 use crate::navigation::Page;
 use gpui::{
-    AnyView, App, AppContext, Context, Entity, Render, Rgba, Task, Window, div, prelude::*, px,
+    AnyView, App, AppContext, Context, Entity, Render, Rgba, Subscription, Task, Window, div,
+    prelude::*, px,
 };
 use lawn_toolkit::ui::{
-    controls::{button, button_with_state},
+    controls::{button, button_with_state, radio, switch},
     input::{FieldFrame, InputMode, InputState},
+    slider::Slider,
     theme::Theme,
 };
+use std::collections::BTreeMap;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct AudioIdentity {
@@ -76,14 +83,41 @@ pub(super) enum Action {
         name: String,
     },
     PackageCheck,
-    RefreshLaunchers,
+    RefreshDock,
     SelectLauncher(lawn_launcher_selection::Variant),
+    SelectDockMaterial {
+        expected: dock_material::Material,
+        selected: dock_material::Material,
+    },
+    RefreshDisplay,
+    Display {
+        target: display::Target,
+        id: String,
+        edit: display::Edit,
+    },
+    DisplayPreview {
+        target: display::Target,
+        token: String,
+        keep: bool,
+    },
+    RefreshKeyboard,
+    Keyboard {
+        owner: String,
+        change: keyboard::Change,
+    },
+    RefreshPointer(pointer::Device),
+    Pointer {
+        owner: String,
+        device: pointer::Device,
+        change: pointer::Change,
+    },
 }
 
 impl Action {
     fn accepts_input(&self) -> bool {
         matches!(self, Self::Zone { zone, .. } if zone.is_empty())
             || matches!(self, Self::AccountRealName { name, .. } if name.is_empty())
+            || matches!(self, Self::Keyboard {change,..} if change.accepts_input())
     }
     fn with_input(&self, input: String) -> Self {
         match self {
@@ -104,10 +138,73 @@ impl Action {
                 login: login.clone(),
                 name: input,
             },
+            Self::Keyboard { owner, change } if change.accepts_input() => Self::Keyboard {
+                owner: owner.clone(),
+                change: change.with_input(input),
+            },
             _ => self.clone(),
         }
     }
+    fn range(&self) -> Option<(SliderRange, f64)> {
+        if let Self::Pointer { change, .. } = self {
+            change
+                .range()
+                .map(|(range, value)| (SliderRange::Pointer(range), value))
+        } else if let Self::Keyboard { change, .. } = self {
+            change
+                .range()
+                .map(|(range, value)| (SliderRange::Keyboard(range), value))
+        } else {
+            None
+        }
+    }
+    fn with_range(&self, value: f64) -> Option<Self> {
+        if let Self::Pointer {
+            owner,
+            device,
+            change,
+        } = self
+        {
+            Some(Self::Pointer {
+                owner: owner.clone(),
+                device: *device,
+                change: change.with_value(value)?,
+            })
+        } else if let Self::Keyboard { owner, change } = self {
+            Some(Self::Keyboard {
+                owner: owner.clone(),
+                change: change.with_range(value)?,
+            })
+        } else {
+            None
+        }
+    }
     fn matches_offer(&self, offer: &Self) -> bool {
+        if let (
+            Self::Keyboard { owner, change },
+            Self::Keyboard {
+                owner: old,
+                change: offered,
+            },
+        ) = (self, offer)
+        {
+            return owner == old && change.matches_offer(offered);
+        }
+        if let (
+            Self::Pointer {
+                owner,
+                device,
+                change,
+            },
+            Self::Pointer {
+                owner: o,
+                device: d,
+                change: c,
+            },
+        ) = (self, offer)
+        {
+            return owner == o && device == d && change.matches_offer(*c);
+        }
         if self == offer {
             return true;
         }
@@ -118,11 +215,39 @@ impl Action {
     }
 }
 
+#[derive(Clone, Copy)]
+enum SliderRange {
+    Pointer(pointer::Range),
+    Keyboard(keyboard::RepeatRange),
+}
+impl SliderRange {
+    fn bounds(self) -> (f64, f64, f64) {
+        match self {
+            Self::Pointer(r) => r.bounds(),
+            Self::Keyboard(r) => r.bounds(),
+        }
+    }
+    fn display(self, v: f64) -> String {
+        match self {
+            Self::Pointer(r) => r.display(v),
+            Self::Keyboard(r) => r.display(v),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ControlKind {
+    Button,
+    Radio(bool),
+    Switch(bool),
+    Range,
+}
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Control {
     label: String,
     action: Action,
     confirmation: Option<String>,
+    kind: ControlKind,
 }
 impl Control {
     fn new(label: impl Into<String>, action: Action) -> Self {
@@ -130,6 +255,25 @@ impl Control {
             label: label.into(),
             action,
             confirmation: None,
+            kind: ControlKind::Button,
+        }
+    }
+    fn radio(label: impl Into<String>, action: Action, checked: bool) -> Self {
+        Self {
+            kind: ControlKind::Radio(checked),
+            ..Self::new(label, action)
+        }
+    }
+    fn switch(label: impl Into<String>, action: Action, checked: bool) -> Self {
+        Self {
+            kind: ControlKind::Switch(checked),
+            ..Self::new(label, action)
+        }
+    }
+    fn range(action: Action) -> Self {
+        Self {
+            kind: ControlKind::Range,
+            ..Self::new("Apply", action)
         }
     }
     fn confirm(mut self, text: impl Into<String>) -> Self {
@@ -195,6 +339,7 @@ pub(crate) fn view(page: Page, window: &mut Window, cx: &mut App) -> Option<AnyV
     if !matches!(
         page,
         Page::Dock
+            | Page::Display
             | Page::Bluetooth
             | Page::Sound
             | Page::Battery
@@ -207,6 +352,10 @@ pub(crate) fn view(page: Page, window: &mut Window, cx: &mut App) -> Option<AnyV
             | Page::Defaultapps
             | Page::Language
             | Page::Licenses
+            | Page::Mouse
+            | Page::Touchpad
+            | Page::Keyboard
+            | Page::Keyboardlayout
     ) {
         return None;
     }
@@ -222,6 +371,7 @@ struct SystemView {
     rows: Vec<Row>,
     input: Option<(Entity<InputState>, Entity<FieldFrame<InputMode>>)>,
     confirmation: Option<(u64, Action, String)>,
+    sliders: BTreeMap<(usize, usize), (Entity<Slider>, Subscription)>,
     _updates: Task<()>,
 }
 impl SystemView {
@@ -238,20 +388,23 @@ impl SystemView {
                 }
             }
         });
-        let input = matches!(page, Page::Datetime | Page::Accounts).then(|| {
-            let label = if page == Page::Datetime {
-                "IANA time zone, e.g. Europe/Paris"
-            } else {
-                "New display name"
-            };
-            let editor = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(label)
-                    .validate(|value, _| value.chars().count() <= 128)
+        let input =
+            matches!(page, Page::Datetime | Page::Accounts | Page::Keyboardlayout).then(|| {
+                let label = if page == Page::Datetime {
+                    "IANA time zone, e.g. Europe/Paris"
+                } else if page == Page::Keyboardlayout {
+                    "XKB layout ID (e.g. us-dvorak)"
+                } else {
+                    "New display name"
+                };
+                let editor = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(label)
+                        .validate(|value, _| value.chars().count() <= 128)
+                });
+                let frame = cx.new(|cx| FieldFrame::input(&editor, label, cx));
+                (editor, frame)
             });
-            let frame = cx.new(|cx| FieldFrame::input(&editor, label, cx));
-            (editor, frame)
-        });
         Self {
             worker,
             revision: 0,
@@ -261,6 +414,7 @@ impl SystemView {
             rows: vec![],
             input,
             confirmation: None,
+            sliders: BTreeMap::new(),
             _updates: updates,
         }
     }
@@ -275,6 +429,29 @@ impl SystemView {
         }
         self.note = observed.snapshot.note;
         self.rows = observed.snapshot.rows;
+        self.sliders.clear();
+        for (row_index, row) in self.rows.iter().enumerate() {
+            for (index, control) in row.controls.iter().enumerate() {
+                if control.kind != ControlKind::Range {
+                    continue;
+                }
+                let Some((range, value)) = control.action.range() else {
+                    continue;
+                };
+                let slider = cx.new(|_| {
+                    let mut slider = Slider::new();
+                    let (low, high, step) = range.bounds();
+                    slider.set_range(low, high);
+                    slider.set_step_size(step);
+                    slider.set_value(value);
+                    slider.set_value_tool_tip(move |v| range.display(v));
+                    slider.set_enabled(self.pending.is_none());
+                    slider
+                });
+                let watch = cx.observe(&slider, |_, _, cx| cx.notify());
+                self.sliders.insert((row_index, index), (slider, watch));
+            }
+        }
         // If the actual displayed state changed during confirmation, the
         // original action cannot silently apply to a new device/transaction.
         if self
@@ -327,6 +504,12 @@ impl SystemView {
         self.note = match self.worker.request(revision, id, action) {
             Ok(()) => {
                 self.pending = Some(id);
+                for (slider, _) in self.sliders.values() {
+                    slider.update(cx, |slider, cx| {
+                        slider.set_enabled(false);
+                        cx.notify();
+                    });
+                }
                 "Request sent to settings worker; awaiting actual state.".into()
             }
             Err(error) => error,
@@ -344,7 +527,7 @@ impl Render for SystemView {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(theme.medium_spacing as f32))
             .text_color(text);
         if self.pending.is_some() {
             content = content.child(div().w_full().text_color(muted).child("Request pending…"));
@@ -354,7 +537,11 @@ impl Render for SystemView {
         }
         let revision = self.revision;
         for (row_index, row) in self.rows.iter().enumerate() {
-            let mut controls = div().flex().gap(px(6.)).items_center().flex_wrap();
+            let mut controls = div()
+                .flex()
+                .gap(px(theme.small_spacing as f32))
+                .items_center()
+                .flex_wrap();
             if row
                 .controls
                 .iter()
@@ -366,20 +553,96 @@ impl Render for SystemView {
             }
             for (index, control) in row.controls.iter().enumerate() {
                 let id = gpui::SharedString::from(format!("action:{row_index}:{index}"));
-                let button =
-                    button_with_state(id, control.label.clone(), self.pending.is_some(), w, cx);
                 let control = control.clone();
-                controls = controls.child(button.on_click(cx.listener(move |this, _, _, cx| {
-                    this.activate(revision, &control, cx);
-                })));
+                match control.kind {
+                    ControlKind::Radio(checked) => {
+                        let weak = cx.weak_entity();
+                        controls = controls.child(
+                            radio(
+                                id,
+                                control.label.clone(),
+                                checked,
+                                self.pending.is_some(),
+                                cx,
+                            )
+                            .on_change(move |selected, _, _, cx| {
+                                if selected && !checked {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.activate(revision, &control, cx)
+                                    });
+                                }
+                            }),
+                        );
+                    }
+                    ControlKind::Switch(checked) => {
+                        let weak = cx.weak_entity();
+                        controls = controls.child(
+                            switch(id, "", checked, self.pending.is_some(), cx)
+                                .accessibility_label(control.label.clone())
+                                .on_change(move |selected, _, _, cx| {
+                                    if selected != checked {
+                                        let _ = weak.update(cx, |this, cx| {
+                                            this.activate(revision, &control, cx)
+                                        });
+                                    }
+                                }),
+                        );
+                    }
+                    ControlKind::Range => {
+                        if let Some((slider, _)) = self.sliders.get(&(row_index, index)) {
+                            let slider = slider.clone();
+                            let Some((range, actual)) = control.action.range() else {
+                                continue;
+                            };
+                            let draft = slider.read(cx).value();
+                            controls = controls
+                                .child(slider.clone())
+                                .child(div().text_color(muted).child(range.display(draft)))
+                                .child(
+                                    button_with_state(
+                                        id,
+                                        "Apply",
+                                        self.pending.is_some() || draft == actual,
+                                        w,
+                                        cx,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            if this.revision == revision && this.pending.is_none() {
+                                                let value = slider.read(cx).value();
+                                                if let Some(action) =
+                                                    control.action.with_range(value)
+                                                {
+                                                    this.send(revision, action, cx);
+                                                }
+                                            }
+                                        },
+                                    )),
+                                );
+                        }
+                    }
+                    ControlKind::Button => {
+                        let button = button_with_state(
+                            id,
+                            control.label.clone(),
+                            self.pending.is_some(),
+                            w,
+                            cx,
+                        );
+                        controls =
+                            controls.child(button.on_click(cx.listener(move |this, _, _, cx| {
+                                this.activate(revision, &control, cx)
+                            })));
+                    }
+                }
             }
             content = content.child(
                 div()
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(px(7.))
-                    .p(px(10.))
+                    .gap(px(theme.small_spacing as f32))
+                    .p(px(theme.large_spacing as f32))
                     .rounded(px(theme.medium_radius as f32))
                     .bg(card)
                     .child(div().w_full().child(row.title.clone()))
@@ -395,15 +658,15 @@ impl Render for SystemView {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
-                    .p(px(12.))
+                    .gap(px(theme.medium_spacing as f32))
+                    .p(px(theme.large_spacing as f32))
                     .bg(card)
                     .rounded(px(theme.medium_radius as f32))
                     .child(text.clone())
                     .child(
                         div()
                             .flex()
-                            .gap(px(8.))
+                            .gap(px(theme.medium_spacing as f32))
                             .child(button("cancel", "Cancel", w, cx).on_click(cx.listener(
                                 |this, _, _, cx| {
                                     this.confirmation = None;

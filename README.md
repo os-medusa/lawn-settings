@@ -29,10 +29,23 @@ interfaces are available; no simulated settings or fake switches are presented.
   read-only information. No biometric enrollment/removal or MIME default
   modifications. PackageKit offers an explicit check and update list; no
   installing, cancelling, automatic download or automatic update.
+- Mouse and Touchpad: enabled controls, scrolling, acceleration, tapping and
+  reported secondary-click support through the compositor's
+  `ru.medusium.lawn.Mouse1` and `ru.medusium.lawn.Touchpad1` session services.
+  Controls require the native Lawn services and reported device availability;
+  Settings does not read or write Cutefish preferences.
+- Keyboard: repeat delay/interval, ordered XKB layouts, active layout,
+  switching shortcut and shortcut convention through `ru.medusium.lawn.Keyboard1`.
+  Add/remove/reorder up to four layouts using compositor validation. Input method
+  and custom shortcut editing are not implemented here yet.
+- Display: native Lawn DisplayConfig1 via Framework, resolution and refresh,
+  scale, orientation, enabled/primary output, placement and mirroring. Changes
+  require keeping the compositor-owned preview; unconfirmed changes roll back.
+  Brightness and Night Light still require independent native services.
 - General / Network categories and desktop-only sections keep their stable
   navigation identities. Appearance/fonts/icons/cursor, Dock/Hot Corners,
-  Display, Menu Bar, Wallpaper, Notifications, Privacy, Keyboard/layout/shortcuts,
-  Mouse, Touchpad, Touchscreen, and Proxy do not yet expose desktop settings.
+  Menu Bar, Wallpaper, Notifications, Privacy, Keyboard Shortcuts,
+  Touchscreen and Proxy do not yet expose desktop settings.
 
 These are implemented source capabilities, not a claim that every target
 service, hardware combination, or actual Wayland rendering has been tested.
@@ -73,12 +86,9 @@ formatting, locked release compilation, pure tests and headless CLI/package
 staging. It does not manipulate live Linux service state or establish actual
 Wayland rendering or hardware validation.
 
-The first approved source commit on main, directly following the repository's
-initial README commit, may generate a missing Cargo.lock. It reports the exact
-public lock length and digest and bounded content chunks for review. Commit that
-verified lock to main and rerun locked validation before a release. All later
-commits fail if their lock is missing. CI does not write Git branches or
-publish artifacts/releases.
+CI on main and develop requires the committed Cargo.lock and verifies that
+its exact Toolkit, Framework and LauncherSelection sources match Cargo.toml.
+CI does not write Git branches or publish releases.
 
 ## Trust boundaries
 
@@ -107,7 +117,7 @@ copied. The selected Toolkit icon theme is respected instead of forcing Adwaita.
 Toolkit provides its normal icon lookup and fallbacks; text navigation remains
 usable when individual icons are missing.
 
-### Dock & Desktop: application launcher
+### Dock & Desktop
 
 Lists the actual running/activatable Lawn Classic and FullScreen providers.
 Selecting one atomically writes `$XDG_CONFIG_HOME/medusium/ru.medusium.lawn.LauncherSelection.toml`
@@ -115,3 +125,8 @@ Selecting one atomically writes `$XDG_CONFIG_HOME/medusium/ru.medusium.lawn.Laun
 a provider, and never edits Dock pins, launcher layout or Cutefish configuration.
 If a provider is missing, install its session D-Bus activation file, then use
 **Refresh**. Other desktop integration pages may still be unavailable.
+
+The Dock material selector uses Lawn Dock’s `--material` CLI to read and save
+Glass, Frosted glass or Solid. It does not write Dock TOML independently.
+If the installed Dock lacks material support, the selector reports that
+state without substituting a default.
