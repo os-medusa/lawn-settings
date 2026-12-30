@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Desktop-independent settings. Only the current page retains real clients;
 //! GPUI receives immutable observations from a bounded owner-loop worker.
+mod display;
 mod dock_material;
 mod general;
 mod hardware;
@@ -88,6 +89,17 @@ pub(super) enum Action {
     SelectDockMaterial {
         expected: dock_material::Material,
         selected: dock_material::Material,
+    },
+    RefreshDisplay,
+    Display {
+        target: display::Target,
+        id: String,
+        edit: display::Edit,
+    },
+    DisplayPreview {
+        target: display::Target,
+        token: String,
+        keep: bool,
     },
     RefreshKeyboard,
     Keyboard {
@@ -328,6 +340,7 @@ pub(crate) fn view(page: Page, window: &mut Window, cx: &mut App) -> Option<AnyV
     if !matches!(
         page,
         Page::Dock
+            | Page::Display
             | Page::Bluetooth
             | Page::Sound
             | Page::Battery

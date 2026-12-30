@@ -38,9 +38,13 @@ interfaces are available; no simulated settings or fake switches are presented.
   switching shortcut and shortcut convention through `ru.medusium.lawn.Keyboard1`.
   Add/remove/reorder up to four layouts using compositor validation. Input method
   and custom shortcut editing are not implemented here yet.
+- Display: native Lawn DisplayConfig1 via Framework, resolution and refresh,
+  scale, orientation, enabled/primary output, placement and mirroring. Changes
+  require keeping the compositor-owned preview; unconfirmed changes roll back.
+  Brightness and Night Light still require independent native services.
 - General / Network categories and desktop-only sections keep their stable
   navigation identities. Appearance/fonts/icons/cursor, Dock/Hot Corners,
-  Display, Menu Bar, Wallpaper, Notifications, Privacy, Keyboard Shortcuts,
+  Menu Bar, Wallpaper, Notifications, Privacy, Keyboard Shortcuts,
   Touchscreen and Proxy do not yet expose desktop settings.
 
 These are implemented source capabilities, not a claim that every target

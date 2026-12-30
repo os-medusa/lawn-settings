@@ -16,6 +16,7 @@ pub(crate) fn view(page: Page, window: &mut Window, cx: &mut App) -> Option<AnyV
             network::view(page, window, cx)
         }
         Page::Dock
+        | Page::Display
         | Page::Bluetooth
         | Page::Sound
         | Page::Battery

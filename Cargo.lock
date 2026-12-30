@@ -2940,7 +2940,7 @@ dependencies = [
 [[package]]
 name = "lawn-clients"
 version = "0.1.0"
-source = "git+https://github.com/os-medusa/lawn-framework?rev=c1768ac16334df87ec2178bd0c3f8111151603a0#c1768ac16334df87ec2178bd0c3f8111151603a0"
+source = "git+https://github.com/os-medusa/lawn-framework?rev=b9658b63854861b5c661ed594e8c747a49789266#b9658b63854861b5c661ed594e8c747a49789266"
 dependencies = [
  "async-channel",
  "async-io",
@@ -2958,7 +2958,7 @@ dependencies = [
 [[package]]
 name = "lawn-framework-common"
 version = "0.1.0"
-source = "git+https://github.com/os-medusa/lawn-framework?rev=c1768ac16334df87ec2178bd0c3f8111151603a0#c1768ac16334df87ec2178bd0c3f8111151603a0"
+source = "git+https://github.com/os-medusa/lawn-framework?rev=b9658b63854861b5c661ed594e8c747a49789266#b9658b63854861b5c661ed594e8c747a49789266"
 dependencies = [
  "lawn-toolkit",
 ]
