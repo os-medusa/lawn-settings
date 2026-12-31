@@ -60,11 +60,21 @@ jobs:
           ]:
               dep = dependencies[name]
               url = f"https://github.com/os-medusa/{repo}"
-              revision = dep.get("rev", "")
-              if dep.get("git") != url or not re.fullmatch(r"[0-9a-f]{40}", revision):
-                  raise SystemExit(f"Missing exact source pin for {name}")
-              if one(name).get("source") != f"git+{url}?rev={revision}#{revision}":
-                  raise SystemExit(f"Unexpected source for {name}")
+              if dep.get("git") != url:
+                  raise SystemExit(f"Unexpected repository for {name}")
+              source = one(name).get("source", "")
+              if name == "lawn-toolkit":
+                  if dep.get("branch") != "main" or "rev" in dep:
+                      raise SystemExit("Toolkit must follow main")
+                  match = re.fullmatch(rf"git\+{re.escape(url)}\?branch=main#([0-9a-f]{{40}})", source)
+                  if not match:
+                      raise SystemExit("Toolkit lock must resolve the main branch")
+              else:
+                  revision = dep.get("rev", "")
+                  if not re.fullmatch(r"[0-9a-f]{40}", revision):
+                      raise SystemExit(f"Missing exact source pin for {name}")
+                  if source != f"git+{url}?rev={revision}#{revision}":
+                      raise SystemExit(f"Unexpected source for {name}")
 
           for key in ("gpui", "gpui_platform"):
               dep = dependencies[key]
@@ -81,7 +91,7 @@ jobs:
       - name: Format
         run: cargo +1.101.0 fmt --all -- --check
 
-      # Same pinned Toolkit/Framework and GPUI Fast series as Lawn Panel.
+      # Locked Toolkit main, pinned Framework, and GPUI Fast series.
       # This is an ordinary application, not a compositor build.
       - name: Install native build dependencies
         run: |

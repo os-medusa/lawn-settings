@@ -11,8 +11,8 @@ publish = false
 lawn-launcher-selection = { git = "https://github.com/os-medusa/lawn-launcher", rev = "f995796cc854313271f74624aa1cb93cc513f188", features = ["bus"] }
 gpui = { package = "gpui-fast", version = "=0.1.24", default-features = false }
 gpui_platform = { package = "gpui-fast-platform", version = "=0.1.24", default-features = false, features = ["wayland"] }
-lawn-toolkit = { git = "https://github.com/os-medusa/lawn-toolkit", rev = "edbce85d17a9bae34b53ed2b3a364877daac7b46", default-features = false, features = ["gpui-fast", "dbus"] }
-lawn-clients = { git = "https://github.com/os-medusa/lawn-framework", rev = "b9658b63854861b5c661ed594e8c747a49789266", features = ["native-audio"] }
+lawn-toolkit = { git = "https://github.com/os-medusa/lawn-toolkit", branch = "main", default-features = false, features = ["gpui-fast", "dbus"] }
+lawn-clients = { git = "https://github.com/os-medusa/lawn-framework", rev = "163eb81c3984c151a5fc17383f49eed56ea42f8c", features = ["native-audio"] }
 async-channel = "=2.5.0"
 async-io = "=2.7.0"
 futures-lite = "=2.7.0"
