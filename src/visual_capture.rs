@@ -2,7 +2,7 @@
 //! Does not start a D-Bus service worker or submit a settings mutation.
 use crate::{navigation::Page, pages, shell::SettingsWindow};
 use gpui::{AppContext, HeadlessAppContext, px, size};
-use lawn_toolkit::ui::theme::Theme;
+use lawn_toolkit::ui::theme::{Theme, accent};
 use std::{path::PathBuf, sync::Arc};
 
 #[test]
@@ -13,11 +13,15 @@ fn capture_settings() {
     std::fs::create_dir_all(&root).unwrap();
     for (name, page, dark, width, height) in [
         ("general-light", Page::General, false, 880., 620.),
+        ("general-accent", Page::General, false, 880., 620.),
         ("touchpad-light", Page::Touchpad, false, 880., 620.),
         ("touchpad-dark", Page::Touchpad, true, 880., 620.),
         ("touchpad-compact", Page::Touchpad, false, 640., 500.),
     ] {
         let mut theme = if dark { Theme::dark() } else { Theme::light() };
+        if name == "general-accent" {
+            theme.highlight = accent::RED;
+        }
         theme.font_family = "Noto Sans".into();
         theme.icon_theme = if dark { "breeze-dark" } else { "breeze" }.into();
         let mut app = HeadlessAppContext::with_platform(
@@ -48,6 +52,21 @@ fn capture_settings() {
         assert_eq!(rgba.dimensions(), (width as u32, height as u32));
         let corner = rgba.get_pixel(width as u32 - 2, 2);
         assert_eq!(corner[0] < 100, dark, "expected fixture theme");
+        if name == "general-accent" {
+            // The selected sidebar mark uses the active Toolkit primary token.
+            // Look for a vertical run away from the text and icon lanes.
+            let expected = accent::RED;
+            let matches = |x, y| {
+                let p = rgba.get_pixel(x, y);
+                p[0].abs_diff(expected.r) <= 4
+                    && p[1].abs_diff(expected.g) <= 4
+                    && p[2].abs_diff(expected.b) <= 4
+            };
+            assert!(
+                (6..26).any(|x| (100..470).any(|y| (y..y + 8).all(|yy| matches(x, yy)))),
+                "selected route follows overridden Toolkit accent"
+            );
+        }
         rgba.save(root.join(format!("{name}.png"))).unwrap();
     }
 }

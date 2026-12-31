@@ -2,15 +2,15 @@
 //! NetworkManager monitor; mutations are explicit requests to that service.
 mod worker;
 use crate::navigation::Page;
-use gpui::{AnyView, App, Context, Div, Entity, Render, Rgba, Task, Window, div, prelude::*, px};
+use gpui::{AnyView, App, Context, Div, Entity, Render, Task, Window, div, prelude::*, px};
 use lawn_clients::networkmanager::{model::Type, wifi::Security};
 use lawn_toolkit::ui::{
+    base_theme::tokens,
     controls::{Button, button_with_state},
     event::{HIDDEN_TEXT_HINT, SENSITIVE_DATA_HINT, TextPurpose},
     input::{FieldFrame, InputMode, InputState},
     text_field::{EchoMode, TextField},
     text_field_view::TextFieldView,
-    theme::Theme,
 };
 use worker::{Ap, Command, Data, Event, Identity, Profile, Replacement, Row};
 
@@ -193,29 +193,29 @@ impl NetworkView {
         ))
     }
     fn section(title: &str, cx: &Context<Self>) -> Div {
-        let t = Theme::current(cx);
-        crate::style::panel(t)
-            .gap(px(10.))
-            .p(px(14.))
-            .child(crate::style::section_title(t, title))
+        let t = tokens(cx);
+        crate::style::panel(cx)
+            .gap(t.spacing.md)
+            .p(t.spacing.lg)
+            .child(crate::style::section_title(cx, title))
     }
     fn line(title: String, subtitle: String, cx: &Context<Self>) -> Div {
-        crate::style::label(Theme::current(cx), title, subtitle)
+        crate::style::label(cx, title, subtitle)
             .flex_1()
             .min_w(px(140.))
     }
     fn row(label: Div, cx: &Context<Self>) -> Div {
-        let t = Theme::current(cx);
+        let t = tokens(cx);
         div()
             .flex()
             .flex_wrap()
             .items_center()
             .justify_between()
-            .gap(px(t.medium_spacing as f32))
+            .gap(t.spacing.md)
             .min_h(px(44.))
             .border_t_1()
-            .border_color(crate::style::separator(t))
-            .py(px(8.))
+            .border_color(t.colors.border)
+            .py(t.spacing.sm)
             .w_full()
             .child(label)
     }
@@ -594,15 +594,13 @@ impl NetworkView {
                         },
                     ));
                 } else {
-                    row = row.child(
-                        div()
-                            .text_size(px(Theme::current(cx).font_size() as f32))
-                            .child(if r.security.enterprise() {
-                                "New enterprise enrollment is not supported"
-                            } else {
-                                "New enrollment for this security or cipher is not supported"
-                            }),
-                    );
+                    row = row.child(div().text_size(tokens(cx).typography.md.size).child(
+                        if r.security.enterprise() {
+                            "New enterprise enrollment is not supported"
+                        } else {
+                            "New enrollment for this security or cipher is not supported"
+                        },
+                    ));
                 }
             }
             el = el.child(row);
@@ -616,12 +614,12 @@ impl NetworkView {
         el
     }
     fn details(r: &Row, cx: &Context<Self>) -> Div {
-        let theme = Theme::current(cx);
+        let t = tokens(cx);
         let mut el = div()
             .flex()
             .flex_col()
-            .text_size(px(theme.font_size() as f32))
-            .gap(px((theme.small_spacing / 3.) as f32));
+            .text_size(t.typography.md.size)
+            .gap(t.spacing.xxs);
         for (name, value) in [
             ("Interface", &r.interface),
             ("IPv4", &r.details.ipv4_address),
@@ -930,14 +928,14 @@ impl NetworkView {
 }
 impl Render for NetworkView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::current(cx).clone();
+        let t = tokens(cx);
         let mut content = div()
             .flex()
             .flex_col()
             .w_full()
-            .gap(px(theme.large_spacing as f32))
-            .text_color(Rgba::from(theme.text))
-            .child(crate::style::notice(&theme, self.notice.clone()));
+            .gap(t.spacing.lg)
+            .text_color(t.colors.foreground)
+            .child(crate::style::notice(cx, self.notice.clone()));
         if let Some(s) = self.data.clone() {
             if s.unreadable_profiles > 0 {
                 content = content.child(format!(

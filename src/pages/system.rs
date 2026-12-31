@@ -11,14 +11,14 @@ mod worker;
 
 use crate::{navigation::Page, style};
 use gpui::{
-    AnyView, App, AppContext, Context, Entity, Render, Rgba, Subscription, Task, Window, div,
-    prelude::*, px,
+    AnyView, App, AppContext, Context, Entity, Render, Subscription, Task, Window, div, prelude::*,
+    px,
 };
 use lawn_toolkit::ui::{
+    base_theme::tokens,
     controls::{button, button_with_state, radio, switch},
     input::{FieldFrame, InputMode, InputState},
     slider::Slider,
-    theme::Theme,
 };
 use std::collections::BTreeMap;
 
@@ -543,30 +543,29 @@ impl SystemView {
 }
 impl Render for SystemView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::current(cx).clone();
-        let text = Rgba::from(theme.text);
-        let muted = style::secondary(&theme);
-        let layout = style::Layout::new(f32::from(w.viewport_size().width), &theme);
+        let t = tokens(cx);
+        let colors = t.colors;
+        let spacing = t.spacing;
+        let font_size = f32::from(t.typography.md.size);
+        let text = colors.foreground;
+        let muted = colors.muted_foreground;
+        let layout = style::Layout::new(f32::from(w.viewport_size().width), font_size);
         let mut content = div()
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(theme.medium_spacing as f32))
+            .gap(spacing.md)
             .text_color(text);
         if self.pending.is_some() {
-            content = content.child(style::notice(&theme, "Request pending…"));
+            content = content.child(style::notice(cx, "Request pending…"));
         }
         if !self.note.is_empty() {
-            content = content.child(style::notice(&theme, self.note.clone()));
+            content = content.child(style::notice(cx, self.note.clone()));
         }
         let revision = self.revision;
-        let mut panel = style::panel(&theme);
+        let mut panel = style::panel(cx);
         for (row_index, row) in self.rows.iter().enumerate() {
-            let mut controls = div()
-                .flex()
-                .gap(px(theme.small_spacing as f32))
-                .items_center()
-                .flex_wrap();
+            let mut controls = div().flex().gap(spacing.sm).items_center().flex_wrap();
             if row
                 .controls
                 .iter()
@@ -654,7 +653,7 @@ impl Render for SystemView {
                             w,
                             cx,
                         )
-                        .min_w(px(80. * (theme.font_size() as f32 / 12.).max(1.)))
+                        .min_w(px(80. * (font_size / 12.).max(1.)))
                         .flex_none();
                         controls =
                             controls.child(button.on_click(cx.listener(move |this, _, _, cx| {
@@ -668,18 +667,18 @@ impl Render for SystemView {
                 && (matches!(row.controls[0].kind, ControlKind::Switch(_))
                     || (row.controls[0].kind == ControlKind::Button
                         && row.controls[0].label.chars().count() <= 22))
-                && layout.column >= 380. * (theme.font_size() as f32 / 12.).max(1.);
+                && layout.column >= 380. * (font_size / 12.).max(1.);
             if row_index > 0 {
-                panel = panel.child(div().mx(px(14.)).h(px(1.)).bg(style::separator(&theme)));
+                panel = panel.child(div().mx(spacing.lg).h(px(1.)).bg(colors.border));
             }
-            let label = style::label(&theme, row.title.clone(), row.detail.clone());
+            let label = style::label(cx, row.title.clone(), row.detail.clone());
             panel = panel.child(
                 div()
                     .w_full()
                     .flex()
                     .min_h(px(48.))
-                    .p(px(14.))
-                    .gap(px(10.))
+                    .p(spacing.lg)
+                    .gap(spacing.md)
                     .when(horizontal, |el| el.items_center().justify_between())
                     .when(!horizontal, |el| el.flex_col())
                     .child(label.when(horizontal, |el| el.flex_1()))
@@ -693,14 +692,14 @@ impl Render for SystemView {
         }
         if let Some((_, _, text)) = &self.confirmation {
             content = content.child(
-                style::panel(&theme)
-                    .gap(px(theme.medium_spacing as f32))
-                    .p(px(theme.large_spacing as f32))
+                style::panel(cx)
+                    .gap(spacing.md)
+                    .p(spacing.lg)
                     .child(text.clone())
                     .child(
                         div()
                             .flex()
-                            .gap(px(theme.medium_spacing as f32))
+                            .gap(spacing.md)
                             .child(button("cancel", "Cancel", w, cx).on_click(cx.listener(
                                 |this, _, _, cx| {
                                     this.confirmation = None;

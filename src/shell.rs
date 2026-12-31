@@ -3,14 +3,15 @@ use crate::{
     pages, style,
 };
 use gpui::{
-    AnyView, AppContext, Context, Entity, Render, Rgba, SharedString, Window, div, prelude::*, px,
+    AnyView, AppContext, Context, Entity, Render, SharedString, Window, div, prelude::*, px,
 };
 use lawn_toolkit::ui::{
+    base_theme::{color, tokens},
+    color_id::ColorId,
     controls::{Button, button_with_state},
     icon::ThemeIcon,
     input::{FieldFrame, InputEvent, InputMode, InputState},
     scroll_view::ScrollView,
-    theme::Theme,
 };
 
 /// Only the current page's view is retained. A navigation change drops its
@@ -77,14 +78,15 @@ impl SettingsWindow {
         cx.notify();
     }
 
-    fn group_label(title: &'static str, theme: &Theme, spaced: bool) -> impl IntoElement {
+    fn group_label(title: &'static str, cx: &gpui::App, spaced: bool) -> impl IntoElement {
+        let t = tokens(cx);
         div()
-            .px(px(12.))
-            .pt(px(if spaced { 14. } else { 2. }))
-            .pb(px(4.))
+            .px(t.spacing.lg)
+            .pt(if spaced { t.spacing.lg } else { t.spacing.xxs })
+            .pb(t.spacing.xs)
             .font_weight(gpui::FontWeight::SEMIBOLD)
-            .text_size(px((theme.font_size() as f32 * 0.92).max(10.)))
-            .text_color(style::secondary(theme))
+            .text_size(t.typography.sm.size)
+            .text_color(t.colors.muted_foreground)
             .child(title)
     }
 
@@ -92,20 +94,28 @@ impl SettingsWindow {
         page: Page,
         selected: bool,
         sidebar: bool,
-        theme: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let item = page.info();
-        let text = Rgba::from(theme.text);
-        let selected_color = Rgba::from(theme.highlight.with_alpha(0.14));
-        let accent = Rgba::from(theme.highlight);
-        let hover = if selected {
-            Rgba::from(theme.highlight.with_alpha(0.20))
+        let t = tokens(cx);
+        let colors = t.colors;
+        let spacing = t.spacing;
+        let radius = t.radius;
+        let font_size = t.typography.md.size;
+        let text = if selected {
+            colors.accent_foreground
         } else {
-            Rgba::from(theme.alternate_background)
+            colors.foreground
         };
-        let focus = accent;
+        let selected_color = colors.accent;
+        let accent = colors.primary;
+        let hover = if selected {
+            colors.accent
+        } else {
+            colors.muted
+        };
+        let focus = colors.ring;
         let id = SharedString::from(format!(
             "{}-{}",
             if sidebar { "sidebar" } else { "route" },
@@ -123,15 +133,13 @@ impl SettingsWindow {
             .border(px(1.))
             .border_color(gpui::transparent_black())
             .w_full()
-            .min_h(px((theme.font_size() as f32
-                + 2. * theme.medium_spacing as f32)
-                .max(if sidebar { 36. } else { 48. })))
+            .min_h((font_size + spacing.md * 2.).max(px(if sidebar { 36. } else { 48. })))
             .flex()
             .items_center()
             .justify_start()
-            .gap(px(theme.medium_spacing as f32))
-            .px(px(8.))
-            .rounded(px(theme.small_radius as f32))
+            .gap(spacing.md)
+            .px(spacing.sm)
+            .rounded(radius.sm)
             .cursor_pointer()
             .text_color(text)
             .when(selected, |element| element.bg(selected_color))
@@ -158,7 +166,7 @@ impl SettingsWindow {
                 el.child(
                     div()
                         .text_size(px(20.))
-                        .text_color(style::secondary(theme))
+                        .text_color(colors.muted_foreground)
                         .child("›"),
                 )
             })
@@ -167,13 +175,20 @@ impl SettingsWindow {
 }
 impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::current(cx).clone();
-        let background = Rgba::from(theme.background);
-        let sidebar_bg = Rgba::from(theme.second_background);
-        let mute = style::secondary(&theme);
-        let text = Rgba::from(theme.text);
-        let sidebar_margin = theme.large_spacing as f32;
-        let layout = style::Layout::new(f32::from(window.viewport_size().width), &theme);
+        let t = tokens(cx);
+        let colors = t.colors;
+        let spacing = t.spacing;
+        let typography = t.typography.clone();
+        let background = colors.background;
+        let sidebar_bg = colors.surface;
+        let mute = colors.muted_foreground;
+        let text = colors.foreground;
+        let sidebar_margin = spacing.lg;
+        let layout = style::Layout::new(
+            f32::from(window.viewport_size().width),
+            f32::from(typography.md.size),
+        );
+        let header_border = color(ColorId::HeaderSeparator, cx);
         let page = self.history.current();
         let in_search = !self.query.trim().is_empty();
 
@@ -181,10 +196,10 @@ impl Render for SettingsWindow {
             .flex()
             .flex_col()
             .w_full()
-            .px(px(8.))
-            .pb(px(sidebar_margin));
+            .px(spacing.sm)
+            .pb(sidebar_margin);
         if in_search {
-            sidebar_items = sidebar_items.child(Self::group_label("Search results", &theme, false));
+            sidebar_items = sidebar_items.child(Self::group_label("Search results", cx, false));
         }
         let mut previous_group = None;
         let mut found = false;
@@ -193,21 +208,20 @@ impl Render for SettingsWindow {
             if !in_search && previous_group != Some(item.group) {
                 sidebar_items = sidebar_items.child(Self::group_label(
                     style::group_title(item.group),
-                    &theme,
+                    cx,
                     previous_group.is_some(),
                 ));
             }
             previous_group = Some(item.group);
             let selected =
                 item.page == page || (!in_search && page.info().parent == Some(item.page));
-            sidebar_items = sidebar_items.child(Self::route_row(
-                item.page, selected, true, &theme, window, cx,
-            ));
+            sidebar_items =
+                sidebar_items.child(Self::route_row(item.page, selected, true, window, cx));
         }
         if !found {
             sidebar_items = sidebar_items.child(
                 div()
-                    .py(px(sidebar_margin))
+                    .py(sidebar_margin)
                     .text_color(mute)
                     .child("No matching settings"),
             );
@@ -220,16 +234,16 @@ impl Render for SettingsWindow {
             .flex_col()
             .bg(sidebar_bg)
             .border_r_1()
-            .border_color(style::separator(&theme))
+            .border_color(colors.border)
             .child(
                 div()
-                    .p(px(14.))
-                    .gap(px(12.))
+                    .p(spacing.lg)
+                    .gap(spacing.lg)
                     .flex()
                     .flex_col()
                     .child(
                         div()
-                            .text_size(px((theme.font_size() as f32 * 1.6).round()))
+                            .text_size(typography.xl.size * 1.25)
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child("Settings"),
                     )
@@ -245,7 +259,7 @@ impl Render for SettingsWindow {
         let controls = div()
             .flex()
             .items_center()
-            .gap(px(theme.medium_spacing as f32))
+            .gap(spacing.md)
             .child(
                 button_with_state("history-back", "‹", !self.history.can_back(), window, cx)
                     .w(px(34.))
@@ -285,14 +299,14 @@ impl Render for SettingsWindow {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(12.))
+            .gap(spacing.lg)
             .child(
                 div()
                     .flex_1()
                     .min_w(px(0.))
                     .flex()
                     .flex_col()
-                    .gap(px(5.))
+                    .gap(spacing.sm)
                     .child(
                         div()
                             .text_color(mute)
@@ -301,7 +315,7 @@ impl Render for SettingsWindow {
                     )
                     .child(
                         div()
-                            .text_size(px((theme.font_size() * 2.1).round() as f32))
+                            .text_size(typography.xl.size * 1.6)
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(page.info().title),
                     ),
@@ -310,21 +324,21 @@ impl Render for SettingsWindow {
 
         // Subpage routes remain visible even when the current category's
         // desktop-specific controls have not been implemented.
-        let mut routes = style::panel(&theme).p(px(6.));
+        let mut routes = style::panel(cx).p(spacing.sm);
         let mut has_routes = false;
         for child in page.children() {
             if has_routes {
-                routes = routes.child(div().mx(px(10.)).h(px(1.)).bg(style::separator(&theme)));
+                routes = routes.child(div().mx(spacing.md).h(px(1.)).bg(colors.border));
             }
             has_routes = true;
-            routes = routes.child(Self::route_row(child, false, false, &theme, window, cx));
+            routes = routes.child(Self::route_row(child, false, false, window, cx));
         }
         let mut body = div()
             .w_full()
             .max_w(px(layout.column))
             .flex()
             .flex_col()
-            .gap(px(16.));
+            .gap(spacing.xl);
         if has_routes {
             body = body.child(routes);
         }
@@ -334,12 +348,12 @@ impl Render for SettingsWindow {
 
         if !has_routes && self.active.is_none() {
             body = body.child(
-                style::panel(&theme)
-                    .p(px(20.))
-                    .child(style::section_title(&theme, "Not available yet"))
+                style::panel(cx)
+                    .p(spacing.xl)
+                    .child(style::section_title(cx, "Not available yet"))
                     .child(
                         div()
-                            .mt(px(6.))
+                            .mt(spacing.sm)
                             .text_color(mute)
                             .child("This page does not have a settings service yet."),
                     ),
@@ -351,10 +365,8 @@ impl Render for SettingsWindow {
             .flex()
             .bg(background)
             .text_color(text)
-            .text_size(px(theme.font_size() as f32))
-            .when(!theme.font_family.is_empty(), |element| {
-                element.font_family(theme.font_family.clone())
-            })
+            .text_size(typography.md.size)
+            .font_family(typography.sans)
             .child(sidebar)
             .child(
                 div()
@@ -368,12 +380,12 @@ impl Render for SettingsWindow {
                             .w_full()
                             .flex_none()
                             .px(px(layout.padding))
-                            .pt(px(20.))
-                            .pb(px(16.))
+                            .pt(spacing.xl)
+                            .pb(spacing.xl)
                             .flex()
                             .justify_center()
                             .border_b_1()
-                            .border_color(style::separator(&theme))
+                            .border_color(header_border)
                             .child(header),
                     )
                     .child(
@@ -386,7 +398,7 @@ impl Render for SettingsWindow {
                                     .flex_col()
                                     .items_center()
                                     .px(px(layout.padding))
-                                    .py(px(18.))
+                                    .py(spacing.xl)
                                     .child(body),
                             ),
                         ),
