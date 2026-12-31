@@ -130,3 +130,26 @@ The Dock material selector uses Lawn Dock’s `--material` CLI to read and save
 Glass, Frosted glass or Solid. It does not write Dock TOML independently.
 If the installed Dock lacks material support, the selector reports that
 state without substituting a default.
+
+### Settings presentation
+
+Pages compose Lawn Toolkit controls, icon lookup, scroll views and the active
+desktop theme. The app owns only its navigation taxonomy and page layout; it
+does not initialize a separate styled GPUI component/theme system. On wider
+windows the content column is capped; at compact widths larger fields wrap.
+Service observations, confirmation and mutation remain owned by the existing
+typed page workers.
+
+An opt-in native GPUI visual fixture exercises General and Touchpad in
+light/dark themes and at the minimum window size without opening a D-Bus
+service or changing the system:
+
+```sh
+LAWN_SETTINGS_CAPTURE_DIR=/tmp/lawn-settings-capture \
+  cargo test --locked --features visual-capture --bin lawn-settings \
+  visual_capture::capture_settings -- --ignored --exact
+```
+
+The test requires an available headless native renderer and Vulkan adapter;
+it is not part of the default build. The normal Cargo dependency/feature
+graph is unchanged.

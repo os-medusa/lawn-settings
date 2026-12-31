@@ -3,6 +3,9 @@ mod cli;
 mod navigation;
 mod pages;
 mod shell;
+mod style;
+#[cfg(all(test, feature = "visual-capture"))]
+mod visual_capture;
 
 use gpui::{
     App, AppContext, AsyncApp, Bounds, WindowBackgroundAppearance, WindowBounds, WindowOptions, px,

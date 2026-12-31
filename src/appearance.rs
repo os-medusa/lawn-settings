@@ -92,3 +92,8 @@ pub(crate) fn install(cx: &mut App) {
     })
     .detach();
 }
+
+#[cfg(all(test, feature = "visual-capture"))]
+pub(crate) fn install_fixture(cx: &mut App) {
+    cx.set_global(Overrides::default());
+}

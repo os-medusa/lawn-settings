@@ -1,6 +1,6 @@
 use crate::{
     navigation::{History, Page, visible},
-    pages,
+    pages, style,
 };
 use gpui::{
     AnyView, AppContext, Context, Entity, Render, Rgba, SharedString, Window, div, prelude::*, px,
@@ -12,10 +12,6 @@ use lawn_toolkit::ui::{
     scroll_view::ScrollView,
     theme::Theme,
 };
-
-const SIDEBAR_WIDTH: f32 = 216.;
-const SIDEBAR_MIN_WIDTH: f32 = 180.;
-const SIDEBAR_ROW_HEIGHT: f32 = 34.;
 
 /// Only the current page's view is retained. A navigation change drops its
 /// entity before creating the next. Page workers must not keep a strong view
@@ -32,6 +28,16 @@ pub(crate) struct SettingsWindow {
 }
 impl SettingsWindow {
     pub(crate) fn new(page: Page, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let active = pages::view(page, window, cx);
+        Self::with_view(page, window, cx, active)
+    }
+
+    pub(crate) fn with_view(
+        page: Page,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        active: Option<AnyView>,
+    ) -> Self {
         let editor = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
         let search = cx.new(|cx| FieldFrame::search(&editor, "Search settings", cx));
         cx.subscribe(&editor, |this, field, event: &InputEvent, cx| {
@@ -54,7 +60,7 @@ impl SettingsWindow {
             query: String::new(),
             sidebar_scroll: ScrollView::new(),
             content_scroll: ScrollView::new(),
-            active: pages::view(page, window, cx),
+            active,
         }
     }
 
@@ -71,6 +77,17 @@ impl SettingsWindow {
         cx.notify();
     }
 
+    fn group_label(title: &'static str, theme: &Theme, spaced: bool) -> impl IntoElement {
+        div()
+            .px(px(12.))
+            .pt(px(if spaced { 14. } else { 2. }))
+            .pb(px(4.))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_size(px((theme.font_size() as f32 * 0.92).max(10.)))
+            .text_color(style::secondary(theme))
+            .child(title)
+    }
+
     fn route_row(
         page: Page,
         selected: bool,
@@ -80,22 +97,15 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let item = page.info();
-        let text = Rgba::from(if selected {
-            theme.highlighted_text
+        let text = Rgba::from(theme.text);
+        let selected_color = Rgba::from(theme.highlight.with_alpha(0.14));
+        let accent = Rgba::from(theme.highlight);
+        let hover = if selected {
+            Rgba::from(theme.highlight.with_alpha(0.20))
         } else {
-            theme.text
-        });
-        let selected_color = Rgba::from(theme.highlight);
-        let hover = Rgba::from(if selected {
-            theme.highlight
-        } else {
-            theme.alternate_background
-        });
-        let focus = Rgba::from(if selected {
-            theme.highlighted_text
-        } else {
-            theme.highlight
-        });
+            Rgba::from(theme.alternate_background)
+        };
+        let focus = accent;
         let id = SharedString::from(format!(
             "{}-{}",
             if sidebar { "sidebar" } else { "route" },
@@ -106,7 +116,7 @@ impl SettingsWindow {
         } else {
             item.title.to_owned()
         };
-        let icon = ThemeIcon::new(item.icon, 24.).element(window, cx);
+        let icon = ThemeIcon::new(item.icon, if sidebar { 20. } else { 24. }).element(window, cx);
         Button::new(id)
             .accessibility_label(aria)
             .focus_visible(move |style| style.border_color(focus))
@@ -115,19 +125,43 @@ impl SettingsWindow {
             .w_full()
             .min_h(px((theme.font_size() as f32
                 + 2. * theme.medium_spacing as f32)
-                .max(if sidebar { SIDEBAR_ROW_HEIGHT } else { 40. })))
+                .max(if sidebar { 36. } else { 48. })))
             .flex()
             .items_center()
             .justify_start()
             .gap(px(theme.medium_spacing as f32))
-            .px(px(theme.medium_spacing as f32))
+            .px(px(8.))
             .rounded(px(theme.small_radius as f32))
             .cursor_pointer()
             .text_color(text)
             .when(selected, |element| element.bg(selected_color))
             .hover(move |style| style.bg(hover))
+            .when(sidebar, |el| {
+                el.child(
+                    div()
+                        .w(px(3.))
+                        .h(px(18.))
+                        .flex_none()
+                        .rounded_full()
+                        .when(selected, |el| el.bg(accent)),
+                )
+            })
             .child(icon)
-            .child(div().flex_1().min_w(px(0.)).child(item.title))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .when(selected, |el| el.font_weight(gpui::FontWeight::SEMIBOLD))
+                    .child(item.title),
+            )
+            .when(!sidebar, |el| {
+                el.child(
+                    div()
+                        .text_size(px(20.))
+                        .text_color(style::secondary(theme))
+                        .child("›"),
+                )
+            })
             .on_click(cx.listener(move |this, _, window, cx| this.navigate(page, window, cx)))
     }
 }
@@ -136,11 +170,10 @@ impl Render for SettingsWindow {
         let theme = Theme::current(cx).clone();
         let background = Rgba::from(theme.background);
         let sidebar_bg = Rgba::from(theme.second_background);
-        let card = Rgba::from(theme.second_background);
-        let mute = Rgba::from(theme.disabled_text);
+        let mute = style::secondary(&theme);
         let text = Rgba::from(theme.text);
         let sidebar_margin = theme.large_spacing as f32;
-        let content_margin = sidebar_margin * 2.;
+        let layout = style::Layout::new(f32::from(window.viewport_size().width), &theme);
         let page = self.history.current();
         let in_search = !self.query.trim().is_empty();
 
@@ -148,14 +181,21 @@ impl Render for SettingsWindow {
             .flex()
             .flex_col()
             .w_full()
-            .px(px(sidebar_margin))
+            .px(px(8.))
             .pb(px(sidebar_margin));
+        if in_search {
+            sidebar_items = sidebar_items.child(Self::group_label("Search results", &theme, false));
+        }
         let mut previous_group = None;
         let mut found = false;
         for item in visible(&self.query) {
             found = true;
-            if !in_search && previous_group.is_some_and(|g| g != item.group) {
-                sidebar_items = sidebar_items.child(div().h(px(2. * theme.medium_spacing as f32)));
+            if !in_search && previous_group != Some(item.group) {
+                sidebar_items = sidebar_items.child(Self::group_label(
+                    style::group_title(item.group),
+                    &theme,
+                    previous_group.is_some(),
+                ));
             }
             previous_group = Some(item.group);
             let selected =
@@ -172,20 +212,29 @@ impl Render for SettingsWindow {
                     .child("No matching settings"),
             );
         }
-        let sidebar_width = if f32::from(window.viewport_size().width) < 720. {
-            SIDEBAR_MIN_WIDTH
-        } else {
-            SIDEBAR_WIDTH
-        };
         let sidebar = div()
-            .w(px(sidebar_width))
-            .min_w(px(SIDEBAR_MIN_WIDTH))
+            .w(px(layout.sidebar))
             .flex_none()
             .h_full()
             .flex()
             .flex_col()
             .bg(sidebar_bg)
-            .child(div().p(px(sidebar_margin)).child(self.search.clone()))
+            .border_r_1()
+            .border_color(style::separator(&theme))
+            .child(
+                div()
+                    .p(px(14.))
+                    .gap(px(12.))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(px((theme.font_size() as f32 * 1.6).round()))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Settings"),
+                    )
+                    .child(self.search.clone()),
+            )
             .child(
                 div().flex_1().min_h(px(0.)).child(
                     self.sidebar_scroll
@@ -199,6 +248,8 @@ impl Render for SettingsWindow {
             .gap(px(theme.medium_spacing as f32))
             .child(
                 button_with_state("history-back", "‹", !self.history.can_back(), window, cx)
+                    .w(px(34.))
+                    .min_h(px(32.))
                     .accessibility_label("Back")
                     .on_click(cx.listener(|this, _, window, cx| {
                         if let Some(page) = this.history.back() {
@@ -214,6 +265,8 @@ impl Render for SettingsWindow {
                     window,
                     cx,
                 )
+                .w(px(34.))
+                .min_h(px(32.))
                 .accessibility_label("Forward")
                 .on_click(cx.listener(|this, _, window, cx| {
                     if let Some(page) = this.history.forward() {
@@ -221,47 +274,76 @@ impl Render for SettingsWindow {
                     }
                 })),
             );
+        let category = page
+            .info()
+            .parent
+            .map(|p| p.info().title)
+            .unwrap_or_else(|| style::group_title(page.info().group));
         let header = div()
             .w_full()
+            .max_w(px(layout.column))
             .flex()
-            .flex_col()
-            .gap(px(theme.medium_spacing as f32))
-            .child(controls)
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
             .child(
                 div()
-                    .text_size(px((theme.font_size() * 1.9).round() as f32))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(page.info().title),
-            );
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(
+                        div()
+                            .text_color(mute)
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(category),
+                    )
+                    .child(
+                        div()
+                            .text_size(px((theme.font_size() * 2.1).round() as f32))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(page.info().title),
+                    ),
+            )
+            .child(controls.flex_none());
 
         // Subpage routes remain visible even when the current category's
         // desktop-specific controls have not been implemented.
-        let mut routes = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .rounded(px(theme.big_radius as f32))
-            .bg(card)
-            .p(px(theme.medium_spacing as f32));
+        let mut routes = style::panel(&theme).p(px(6.));
         let mut has_routes = false;
         for child in page.children() {
+            if has_routes {
+                routes = routes.child(div().mx(px(10.)).h(px(1.)).bg(style::separator(&theme)));
+            }
             has_routes = true;
             routes = routes.child(Self::route_row(child, false, false, &theme, window, cx));
         }
         let mut body = div()
             .w_full()
+            .max_w(px(layout.column))
             .flex()
             .flex_col()
-            .px(px(content_margin))
-            .pt(px(sidebar_margin))
-            .pb(px(content_margin))
-            .gap(px(content_margin))
-            .child(header);
+            .gap(px(16.));
         if has_routes {
             body = body.child(routes);
         }
         if let Some(active) = &self.active {
             body = body.child(active.clone());
+        }
+
+        if !has_routes && self.active.is_none() {
+            body = body.child(
+                style::panel(&theme)
+                    .p(px(20.))
+                    .child(style::section_title(&theme, "Not available yet"))
+                    .child(
+                        div()
+                            .mt(px(6.))
+                            .text_color(mute)
+                            .child("This page does not have a settings service yet."),
+                    ),
+            );
         }
 
         div()
@@ -279,7 +361,36 @@ impl Render for SettingsWindow {
                     .flex_1()
                     .min_w(px(0.))
                     .h_full()
-                    .child(self.content_scroll.element("settings-content", body)),
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .w_full()
+                            .flex_none()
+                            .px(px(layout.padding))
+                            .pt(px(20.))
+                            .pb(px(16.))
+                            .flex()
+                            .justify_center()
+                            .border_b_1()
+                            .border_color(style::separator(&theme))
+                            .child(header),
+                    )
+                    .child(
+                        div().flex_1().min_h(px(0.)).child(
+                            self.content_scroll.element(
+                                "settings-content",
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .px(px(layout.padding))
+                                    .py(px(18.))
+                                    .child(body),
+                            ),
+                        ),
+                    ),
             )
     }
 }

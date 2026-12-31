@@ -35,3 +35,6 @@ pub(crate) fn view(page: Page, window: &mut Window, cx: &mut App) -> Option<AnyV
         _ => None,
     }
 }
+
+#[cfg(all(test, feature = "visual-capture"))]
+pub(crate) use system::fixture;

@@ -338,6 +338,32 @@ impl Observed {
     }
 }
 
+#[cfg(all(test, feature = "visual-capture"))]
+pub(super) fn fixture_snapshot() -> Snapshot {
+    let device = Device::Touchpad;
+    Observed {
+        available: true,
+        flags: device
+            .flags()
+            .iter()
+            .copied()
+            .map(|flag| {
+                (
+                    flag,
+                    !matches!(flag, Flag::DisableWithMouse | Flag::NaturalScroll),
+                )
+            })
+            .collect(),
+        ranges: [
+            (Range::PointerAcceleration, 0.2f64.to_bits()),
+            (Range::ScrollSpeed, 1.0f64.to_bits()),
+        ]
+        .into_iter()
+        .collect(),
+    }
+    .snapshot(device, ":fixture")
+}
+
 pub(super) fn create(page: Page, ev: &Rc<EventLoop>) -> Option<Rc<dyn Source>> {
     let device = match page {
         Page::Mouse => Device::Mouse,

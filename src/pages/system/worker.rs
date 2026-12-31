@@ -64,6 +64,17 @@ pub(super) struct Worker {
     stopped: Arc<AtomicBool>,
 }
 impl Worker {
+    #[cfg(all(test, feature = "visual-capture"))]
+    pub(super) fn fixture() -> Self {
+        let (_, updates) = async_channel::bounded(1);
+        let (commands, _) = async_channel::bounded(1);
+        Self {
+            updates,
+            commands,
+            handle: Arc::new(Mutex::new(None)),
+            stopped: Arc::new(AtomicBool::new(true)),
+        }
+    }
     pub(super) fn start(page: Page) -> Self {
         let (out, updates) = async_channel::bounded(1);
         let (commands, inbox) = async_channel::bounded::<Request>(1);

@@ -9,7 +9,7 @@ mod launcher;
 mod pointer;
 mod worker;
 
-use crate::navigation::Page;
+use crate::{navigation::Page, style};
 use gpui::{
     AnyView, App, AppContext, Context, Entity, Render, Rgba, Subscription, Task, Window, div,
     prelude::*, px,
@@ -362,6 +362,23 @@ pub(crate) fn view(page: Page, window: &mut Window, cx: &mut App) -> Option<AnyV
     Some(cx.new(|cx| SystemView::new(page, window, cx)).into())
 }
 
+#[cfg(all(test, feature = "visual-capture"))]
+pub(crate) fn fixture(page: Page, w: &mut Window, cx: &mut App) -> AnyView {
+    cx.new(|cx| {
+        let mut view = SystemView::with_worker(page, w, cx, worker::Worker::fixture());
+        view.replace(
+            worker::Observation {
+                revision: 1,
+                completed_request: None,
+                snapshot: pointer::fixture_snapshot(),
+            },
+            cx,
+        );
+        view
+    })
+    .into()
+}
+
 struct SystemView {
     worker: worker::Worker,
     revision: u64,
@@ -376,7 +393,14 @@ struct SystemView {
 }
 impl SystemView {
     fn new(page: Page, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let worker = worker::Worker::start(page);
+        Self::with_worker(page, window, cx, worker::Worker::start(page))
+    }
+    fn with_worker(
+        page: Page,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        worker: worker::Worker,
+    ) -> Self {
         let incoming = worker.updates.clone();
         let updates = cx.spawn(async move |weak, cx| {
             while let Ok(observed) = incoming.recv().await {
@@ -521,8 +545,8 @@ impl Render for SystemView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::current(cx).clone();
         let text = Rgba::from(theme.text);
-        let muted = Rgba::from(theme.disabled_text);
-        let card = Rgba::from(theme.second_background);
+        let muted = style::secondary(&theme);
+        let layout = style::Layout::new(f32::from(w.viewport_size().width), &theme);
         let mut content = div()
             .w_full()
             .flex()
@@ -530,12 +554,13 @@ impl Render for SystemView {
             .gap(px(theme.medium_spacing as f32))
             .text_color(text);
         if self.pending.is_some() {
-            content = content.child(div().w_full().text_color(muted).child("Request pending…"));
+            content = content.child(style::notice(&theme, "Request pending…"));
         }
         if !self.note.is_empty() {
-            content = content.child(div().w_full().text_color(muted).child(self.note.clone()));
+            content = content.child(style::notice(&theme, self.note.clone()));
         }
         let revision = self.revision;
+        let mut panel = style::panel(&theme);
         for (row_index, row) in self.rows.iter().enumerate() {
             let mut controls = div()
                 .flex()
@@ -628,7 +653,9 @@ impl Render for SystemView {
                             self.pending.is_some(),
                             w,
                             cx,
-                        );
+                        )
+                        .min_w(px(80. * (theme.font_size() as f32 / 12.).max(1.)))
+                        .flex_none();
                         controls =
                             controls.child(button.on_click(cx.listener(move |this, _, _, cx| {
                                 this.activate(revision, &control, cx)
@@ -636,32 +663,39 @@ impl Render for SystemView {
                     }
                 }
             }
-            content = content.child(
+            let horizontal = row.controls.len() == 1
+                && !row.controls[0].action.accepts_input()
+                && (matches!(row.controls[0].kind, ControlKind::Switch(_))
+                    || (row.controls[0].kind == ControlKind::Button
+                        && row.controls[0].label.chars().count() <= 22))
+                && layout.column >= 380. * (theme.font_size() as f32 / 12.).max(1.);
+            if row_index > 0 {
+                panel = panel.child(div().mx(px(14.)).h(px(1.)).bg(style::separator(&theme)));
+            }
+            let label = style::label(&theme, row.title.clone(), row.detail.clone());
+            panel = panel.child(
                 div()
                     .w_full()
                     .flex()
-                    .flex_col()
-                    .gap(px(theme.small_spacing as f32))
-                    .p(px(theme.large_spacing as f32))
-                    .rounded(px(theme.medium_radius as f32))
-                    .bg(card)
-                    .child(div().w_full().child(row.title.clone()))
-                    .when(!row.detail.is_empty(), |el| {
-                        el.child(div().w_full().text_color(muted).child(row.detail.clone()))
-                    })
-                    .when(!row.controls.is_empty(), |el| el.child(controls)),
+                    .min_h(px(48.))
+                    .p(px(14.))
+                    .gap(px(10.))
+                    .when(horizontal, |el| el.items_center().justify_between())
+                    .when(!horizontal, |el| el.flex_col())
+                    .child(label.when(horizontal, |el| el.flex_1()))
+                    .when(!row.controls.is_empty(), |el| {
+                        el.child(controls.when(horizontal, |el| el.flex_none()))
+                    }),
             );
+        }
+        if !self.rows.is_empty() {
+            content = content.child(panel);
         }
         if let Some((_, _, text)) = &self.confirmation {
             content = content.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
+                style::panel(&theme)
                     .gap(px(theme.medium_spacing as f32))
                     .p(px(theme.large_spacing as f32))
-                    .bg(card)
-                    .rounded(px(theme.medium_radius as f32))
                     .child(text.clone())
                     .child(
                         div()

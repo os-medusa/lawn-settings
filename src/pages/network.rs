@@ -194,46 +194,28 @@ impl NetworkView {
     }
     fn section(title: &str, cx: &Context<Self>) -> Div {
         let t = Theme::current(cx);
-        div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .gap(px(t.medium_spacing as f32))
-            .p(px(t.large_spacing as f32))
-            .rounded(px(t.big_radius as f32))
-            .bg(Rgba::from(t.second_background))
-            .child(
-                div()
-                    .text_size(px((t.font_size() * 1.33).round() as f32))
-                    .child(title.to_owned()),
-            )
+        crate::style::panel(t)
+            .gap(px(10.))
+            .p(px(14.))
+            .child(crate::style::section_title(t, title))
     }
     fn line(title: String, subtitle: String, cx: &Context<Self>) -> Div {
-        let theme = Theme::current(cx);
-        div()
-            .flex()
-            .flex_col()
+        crate::style::label(Theme::current(cx), title, subtitle)
             .flex_1()
-            .min_w(px(0.))
-            .gap(px((theme.small_spacing / 2.) as f32))
-            .child(
-                div()
-                    .text_size(px((theme.font_size() * 1.17).round() as f32))
-                    .child(title),
-            )
-            .child(
-                div()
-                    .text_size(px(theme.font_size() as f32))
-                    .text_color(Rgba::from(theme.disabled_text))
-                    .child(subtitle),
-            )
+            .min_w(px(140.))
     }
     fn row(label: Div, cx: &Context<Self>) -> Div {
+        let t = Theme::current(cx);
         div()
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
-            .gap(px(Theme::current(cx).medium_spacing as f32))
+            .gap(px(t.medium_spacing as f32))
+            .min_h(px(44.))
+            .border_t_1()
+            .border_color(crate::style::separator(t))
+            .py(px(8.))
             .w_full()
             .child(label)
     }
@@ -955,14 +937,7 @@ impl Render for NetworkView {
             .w_full()
             .gap(px(theme.large_spacing as f32))
             .text_color(Rgba::from(theme.text))
-            .child(
-                div()
-                    .rounded(px(theme.medium_radius as f32))
-                    .p(px(theme.large_spacing as f32))
-                    .text_size(px(theme.font_size() as f32))
-                    .bg(Rgba::from(theme.second_background))
-                    .child(self.notice.clone()),
-            );
+            .child(crate::style::notice(&theme, self.notice.clone()));
         if let Some(s) = self.data.clone() {
             if s.unreadable_profiles > 0 {
                 content = content.child(format!(
