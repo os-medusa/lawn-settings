@@ -4,7 +4,8 @@ CARGO_TARGET_DIR ?= target
 
 .PHONY: build install
 build:
-	cargo build --release --target-dir "$(CARGO_TARGET_DIR)"
+	cargo generate-lockfile
+	cargo build --locked --release --target-dir "$(CARGO_TARGET_DIR)"
 
 install:
 	install -Dm755 "$(CARGO_TARGET_DIR)/release/lawn-settings" "$(DESTDIR)$(PREFIX)/bin/lawn-settings"

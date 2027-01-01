@@ -56,7 +56,7 @@ the first release.
 
 Requires Rust with edition 2024 support, the usual GPUI Wayland development
 dependencies, Mesa/Vulkan, and PipeWire development packages for native audio.
-Access to the pinned Lawn Toolkit and Lawn Framework Git repositories is
+Access to the Lawn Toolkit and Lawn Framework main Git repositories is
 required. Their source is not vendored. Cargo resolves their shared Toolkit
 at the same upstream revision; no patched compositor-specific GPUI backend is
 needed for an ordinary application window.
@@ -86,9 +86,11 @@ formatting, locked release compilation, pure tests and headless CLI/package
 staging. It does not manipulate live Linux service state or establish actual
 Wayland rendering or hardware validation.
 
-CI on main and develop requires the committed Cargo.lock and verifies that
-its exact Toolkit, Framework and LauncherSelection sources match Cargo.toml.
-CI does not write Git branches or publish releases.
+CI on main and develop generates Cargo.lock from the current main branches
+before compiling, verifies that its exact Toolkit, Framework and
+LauncherSelection sources match Cargo.toml, and retains the resolved lock as
+a build artifact. The lock is ignored in Git; the actual build and checks
+use the same generated file. CI does not write Git branches or publish releases.
 
 ## Trust boundaries
 
