@@ -4,8 +4,10 @@
 //! preview may be kept or reverted. The compositor owns rollback and storage.
 mod arrangement;
 mod ddc;
+mod night_light;
 pub(super) use arrangement::{Arrangement, PreviewClock};
 pub(super) use ddc::DdcChange;
+pub(super) use night_light::{NightLightChange, ScheduleEditor, valid_schedule};
 
 use super::{
     Action, Control, Row, RowPresentation, Snapshot,
@@ -458,6 +460,7 @@ struct Display {
     preview: RefCell<Option<Preview>>,
     brightness: Brightness,
     ddc: ddc::MonitorBrightness,
+    night_light: night_light::NightLight,
 }
 impl Display {
     fn new(ev: &Rc<EventLoop>) -> Self {
@@ -478,6 +481,7 @@ impl Display {
             preview: RefCell::new(None),
             brightness: Brightness::new(ev),
             ddc: ddc::MonitorBrightness::default(),
+            night_light: night_light::NightLight::new(ev),
         }
     }
     fn client(&self, owner: &str) -> Result<DisplayClient, String> {
@@ -506,6 +510,8 @@ impl Source for Display {
                 let owned = self.preview.borrow();
                 let mut snapshot = observed_snapshot(&owner, &s, owned.as_ref());
                 self.ddc.append(&mut snapshot, &owner, &s, owned.is_none());
+                self.night_light
+                    .append(&mut snapshot, &owner, &s, owned.is_none());
                 if s.preview_token.is_empty() {
                     self.brightness
                         .append(snapshot, self.preview.borrow().is_none())
@@ -517,8 +523,10 @@ impl Source for Display {
             }
             Err(e) => {
                 self.ddc.clear();
+                self.night_light.invalidate();
+                let snapshot = unavailable(e).row(night_light::unavailable());
                 self.brightness
-                    .append(unavailable(e), self.preview.borrow().is_none())
+                    .append(snapshot, self.preview.borrow().is_none())
             }
         }
     }
@@ -529,9 +537,15 @@ impl Source for Display {
             self.ddc.clear();
             self.brightness.refresh();
             self.remote.observe(true)?;
+            self.night_light.invalidate();
             return Ok("Display configuration refreshed.".into());
         }
         match action {
+            Action::NightLight {
+                target,
+                expected,
+                change,
+            } => self.night_light_request(target, expected, change, gate),
             Action::MonitorBrightness { target, id, change } => {
                 self.ddc_request(target, &id, change, gate)
             }

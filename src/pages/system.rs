@@ -106,6 +106,11 @@ pub(super) enum Action {
         id: String,
         change: display::DdcChange,
     },
+    NightLight {
+        target: display::Target,
+        expected: lawn_clients::display::night_light::NightLightObservation,
+        change: display::NightLightChange,
+    },
     Display {
         target: display::Target,
         id: String,
@@ -193,6 +198,16 @@ impl Action {
             change
                 .range()
                 .map(|(range, value)| (SliderRange::Keyboard(range), value))
+        } else if let Self::NightLight {
+            expected,
+            change: display::NightLightChange::Warmth(None),
+            ..
+        } = self
+        {
+            Some((
+                SliderRange::NightLightKelvin,
+                f64::from(expected.configuration.kelvin),
+            ))
         } else if let Some(actual) = self.observed_brightness() {
             Some((
                 SliderRange::Brightness {
@@ -220,6 +235,26 @@ impl Action {
             Some(Self::Keyboard {
                 owner: owner.clone(),
                 change: change.with_range(value)?,
+            })
+        } else if let Self::NightLight {
+            target,
+            expected,
+            change: display::NightLightChange::Warmth(None),
+        } = self
+        {
+            use lawn_clients::display::night_light::{KELVIN_STEP, MAX_KELVIN, MIN_KELVIN};
+            if !value.is_finite()
+                || value.fract() != 0.
+                || !(f64::from(MIN_KELVIN)..=f64::from(MAX_KELVIN)).contains(&value)
+                || (value as u32 - MIN_KELVIN) % KELVIN_STEP != 0
+                || value as u32 == expected.configuration.kelvin
+            {
+                return None;
+            }
+            Some(Self::NightLight {
+                target: target.clone(),
+                expected: expected.clone(),
+                change: display::NightLightChange::Warmth(Some(value as u32)),
             })
         } else if let Some(actual) = self.observed_brightness() {
             // No request to turn a backlight off. Preserve a reported 0%
@@ -253,6 +288,30 @@ impl Action {
         } else {
             None
         }
+    }
+    fn with_schedule(&self, start: u32, end: u32) -> Option<Self> {
+        let Self::NightLight {
+            target,
+            expected,
+            change: display::NightLightChange::Schedule(None),
+        } = self
+        else {
+            return None;
+        };
+        if !display::valid_schedule(start, end)
+            || (start, end)
+                == (
+                    expected.configuration.start_minute,
+                    expected.configuration.end_minute,
+                )
+        {
+            return None;
+        }
+        Some(Self::NightLight {
+            target: target.clone(),
+            expected: expected.clone(),
+            change: display::NightLightChange::Schedule(Some((start, end))),
+        })
     }
     fn matches_offer(&self, offer: &Self) -> bool {
         if let (
@@ -306,6 +365,17 @@ impl Action {
         {
             return offer.with_range(f64::from(*value)).as_ref() == Some(self);
         }
+        if let Self::NightLight { change, .. } = self {
+            match change {
+                display::NightLightChange::Warmth(Some(value)) => {
+                    return offer.with_range(f64::from(*value)).as_ref() == Some(self);
+                }
+                display::NightLightChange::Schedule(Some((start, end))) => {
+                    return offer.with_schedule(*start, *end).as_ref() == Some(self);
+                }
+                _ => {}
+            }
+        }
         if self == offer {
             return true;
         }
@@ -321,12 +391,21 @@ enum SliderRange {
     Pointer(pointer::Range),
     Keyboard(keyboard::RepeatRange),
     Brightness { observed_zero: bool },
+    NightLightKelvin,
 }
 impl SliderRange {
     fn bounds(self) -> (f64, f64, f64) {
         match self {
             Self::Pointer(r) => r.bounds(),
             Self::Keyboard(r) => r.bounds(),
+            Self::NightLightKelvin => {
+                use lawn_clients::display::night_light::{KELVIN_STEP, MAX_KELVIN, MIN_KELVIN};
+                (
+                    f64::from(MIN_KELVIN),
+                    f64::from(MAX_KELVIN),
+                    f64::from(KELVIN_STEP),
+                )
+            }
             Self::Brightness { observed_zero } => (
                 if observed_zero {
                     0.
@@ -343,6 +422,7 @@ impl SliderRange {
             Self::Pointer(r) => r.display(v),
             Self::Keyboard(r) => r.display(v),
             Self::Brightness { .. } => format!("{v:.0}%"),
+            Self::NightLightKelvin => format!("{v:.0} K"),
         }
     }
 }
@@ -353,6 +433,7 @@ enum ControlKind {
     Radio(bool),
     Switch(bool),
     Range,
+    Schedule,
 }
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Control {
@@ -386,6 +467,12 @@ impl Control {
         Self {
             kind: ControlKind::Range,
             ..Self::new("Apply", action)
+        }
+    }
+    fn schedule(action: Action) -> Self {
+        Self {
+            kind: ControlKind::Schedule,
+            ..Self::new("Apply schedule", action)
         }
     }
     fn confirm(mut self, text: impl Into<String>) -> Self {
@@ -578,6 +665,7 @@ pub(crate) struct SystemView {
     confirmation: Option<(u64, Action, String)>,
     sliders: BTreeMap<(usize, usize), (Entity<Slider>, Subscription)>,
     compact: BTreeMap<usize, CompactControl>,
+    night_schedule: Option<display::ScheduleEditor>,
     _updates: Task<()>,
 }
 impl SystemView {
@@ -642,6 +730,7 @@ impl SystemView {
             confirmation: None,
             sliders: BTreeMap::new(),
             compact: BTreeMap::new(),
+            night_schedule: None,
             _updates: updates,
         }
     }
@@ -679,6 +768,17 @@ impl SystemView {
         self.arrangement = observed.snapshot.arrangement;
         self.update_preview_timer(cx);
         self.rows = observed.snapshot.rows;
+        if self.night_schedule.as_ref().is_some_and(|editor| {
+            !self
+                .rows
+                .iter()
+                .flat_map(|row| &row.controls)
+                .any(|control| {
+                    control.kind == ControlKind::Schedule && editor.matches(&control.action)
+                })
+        }) {
+            self.night_schedule = None;
+        }
         self.rebuild_compact(cx);
         self.sliders.clear();
         for (row_index, row) in self.rows.iter().enumerate() {
@@ -857,11 +957,11 @@ impl SystemView {
         // Retire the exact previous widgets and their observers/menu state
         // instead of replacing an open selector's indexed options.
         self.compact.clear();
-        let Some(selected) = self.selected_display.as_deref() else {
-            return;
-        };
         for (index, row) in self.rows.iter().enumerate() {
-            if row.display.as_deref() == Some(selected)
+            if row
+                .display
+                .as_deref()
+                .is_none_or(|id| self.selected_display.as_deref() == Some(id))
                 && matches!(
                     row.presentation,
                     RowPresentation::Combo | RowPresentation::Segments
@@ -1011,6 +1111,17 @@ impl Render for SystemView {
                 cx,
             )
         });
+        let schedule_offer = self
+            .rows
+            .iter()
+            .flat_map(|r| &r.controls)
+            .find(|c| c.kind == ControlKind::Schedule)
+            .map(|c| &c.action);
+        if self.night_schedule.is_none()
+            && let Some(offer) = schedule_offer
+        {
+            self.night_schedule = display::ScheduleEditor::new(offer.clone(), w, cx);
+        }
         let mut placement = None;
         let mut panel = style::panel(cx);
         let mut visible_rows = 0usize;
@@ -1058,6 +1169,9 @@ impl Render for SystemView {
                         Action::Brightness { .. } => format!("display:{revision}:backlight"),
                         Action::MonitorBrightness { id, .. } => {
                             format!("display:{revision}:ddc:{id:?}:{index}")
+                        }
+                        Action::NightLight { .. } => {
+                            format!("display:{revision}:night-light:{row_index}:{index}")
                         }
                         Action::Display { id, edit, .. } => {
                             format!(
@@ -1140,6 +1254,18 @@ impl Render for SystemView {
                                             }),
                                         ),
                                     );
+                            }
+                        }
+                        ControlKind::Schedule => {
+                            if let Some(editor) = self.night_schedule.as_ref()
+                                && editor.matches(&control.action)
+                            {
+                                controls = controls.child(editor.element(
+                                    revision,
+                                    blocked || self.pending.is_some(),
+                                    w,
+                                    cx,
+                                ));
                             }
                         }
                         ControlKind::Button => {

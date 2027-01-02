@@ -50,7 +50,13 @@ interfaces are available; no simulated settings or fake switches are presented.
   the actual value back. There is no DDC polling, software dimming, or
   brightness write during a mode preview. DDC/CI must be enabled on the
   monitor; the supported optional `ddcutil` provider (currently 3.0.2) and ordinary-user device access
-  must be available. Night Light is separate from hardware brightness.
+  must be available. Night Light is a separate compositor-owned color policy:
+  enable/disable, an approximate warmer/cooler target in kelvin, and an
+  optional daily schedule in local time (including overnight). Change both
+  schedule times in one draft and apply them together. Settings displays
+  observed policy and eligible/requested outputs, not a measured screen color
+  or a claim of scanout. No color effect is imposed by the Settings process;
+  the compositor owns the policy and clock.
 - General / Network categories and desktop-only sections keep their stable
   navigation identities. Appearance/fonts/icons/cursor, Dock/Hot Corners,
   Menu Bar, Wallpaper, Notifications, Privacy, Keyboard Shortcuts,
