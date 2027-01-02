@@ -11,7 +11,7 @@ use super::{
 };
 use crate::navigation::Page;
 use lawn_clients::display::{
-    DisplayClient, Operation, OutputModel, PATH, ROTATION, SCALE, SERVICE, SOFTWARE_MIRROR,
+    DisplayClient, Operation, Output, OutputModel, PATH, ROTATION, SCALE, SERVICE, SOFTWARE_MIRROR,
     SUPPORTED_SCALES, State,
 };
 use lawn_toolkit::base::event_loop::EventLoop;
@@ -72,9 +72,7 @@ impl Edit {
             Self::Scale(v) => {
                 r.enabled
                     && caps & SCALE != 0
-                    && SUPPORTED_SCALES
-                        .iter()
-                        .any(|s| (*s * 120.).round() as u32 == *v)
+                    && scale_choices(r).contains(v)
                     && m.set_scale(i, f64::from(*v) / 120.)
             }
             Self::Rotation(v) => r.enabled && caps & ROTATION != 0 && m.set_rotation(i, *v),
@@ -121,28 +119,58 @@ impl Edit {
                 pos.is_some_and(|p| m.set_position(i, p))
             }
             Self::Mirror(source) => {
-                if !r.enabled || caps & SOFTWARE_MIRROR == 0 {
+                if !r.enabled {
                     return false;
                 }
                 let source =
                     match source {
-                        None => None,
-                        Some(id) => {
-                            let Some(j) = m.rows().iter().position(|o| {
-                                o.id() == id && o.enabled && o.mirror_source.is_empty()
+                        // Extending a currently mirrored destination removes
+                        // its association; no new mirror capability is needed.
+                        None if !r.mirror_source.is_empty() => None,
+                        None => return false,
+                        Some(id) if caps & SOFTWARE_MIRROR != 0 => {
+                            let Some(j) = m.rows().iter().enumerate().position(|(j, o)| {
+                                j != i && o.id() == id && eligible_mirror_source(o)
                             }) else {
                                 return false;
                             };
-                            if i == j {
-                                return false;
-                            }
                             Some(j)
                         }
+                        Some(_) => return false,
                     };
                 m.set_mirror_source(i, source)
             }
         }
     }
+}
+// Keep only existing Framework presets and the compositor's own
+// reported current/recommended numerators in its supported range. The
+// action uses the exact 1/120 value, not its rounded percentage label.
+fn scale_choices(output: &Output) -> Vec<u32> {
+    let mut values = SUPPORTED_SCALES
+        .iter()
+        .map(|scale| (*scale * 120.).round() as u32)
+        .chain([output.scale120, output.physical.recommended_scale120])
+        .filter(|v| (120..=480).contains(v))
+        .collect::<Vec<_>>();
+    values.sort_unstable();
+    values.dedup();
+    values
+}
+fn scale_label(numerator: u32) -> String {
+    let percentage = f64::from(numerator) * 100. / 120.;
+    if numerator % 6 == 0 {
+        format!("{percentage:.0}%")
+    } else if numerator % 3 == 0 {
+        format!("{percentage:.1}%")
+    } else {
+        format!("{percentage:.2}%")
+    }
+}
+fn eligible_mirror_source(output: &Output) -> bool {
+    output.enabled
+        && output.mirror_source.is_empty()
+        && output.physical.capabilities & SOFTWARE_MIRROR != 0
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Preview {
@@ -324,13 +352,12 @@ fn observed_snapshot(owner: &str, state: &State, owned: Option<&Preview>) -> Sna
             s = s.row(row.for_display(o.id()));
         }
         if ca & SCALE != 0 {
-            let mut row = Row::new("Scale", format!("{:.0}%", o.scale() * 100.));
-            for sc in SUPPORTED_SCALES {
-                let v = (sc * 120.).round() as u32;
+            let mut row = Row::new("Scale", scale_label(o.scale120));
+            for v in scale_choices(o) {
                 row = row.control(Control::radio(
                     format!(
-                        "{:.0}%{}",
-                        sc * 100.,
+                        "{}{}",
+                        scale_label(v),
                         if v == o.physical.recommended_scale120 {
                             " · Recommended"
                         } else {
@@ -369,7 +396,7 @@ fn observed_snapshot(owner: &str, state: &State, owned: Option<&Preview>) -> Sna
             }
             s = s.row(row.for_display(o.id()));
         }
-        if ca & SOFTWARE_MIRROR != 0 && count > 1 {
+        if count > 1 && (ca & SOFTWARE_MIRROR != 0 || !o.mirror_source.is_empty()) {
             let mut row = Row::new(
                 "Mirroring",
                 if o.mirror_source.is_empty() {
@@ -389,15 +416,15 @@ fn observed_snapshot(owner: &str, state: &State, owned: Option<&Preview>) -> Sna
                 action(Edit::Mirror(None)),
                 o.mirror_source.is_empty(),
             ));
-            for (j, src) in m
-                .rows()
-                .iter()
-                .enumerate()
-                .filter(|(j, src)| *j != i && src.enabled && src.mirror_source.is_empty())
-            {
-                if let Some(label) = m.name(j) {
+            if ca & SOFTWARE_MIRROR != 0 {
+                for (j, src) in m
+                    .rows()
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, src)| *j != i && eligible_mirror_source(src))
+                {
                     row = row.control(Control::radio(
-                        safe_text(label, 128),
+                        format!("Mirror {} · {}", j + 1, display_name(&m, j)),
                         action(Edit::Mirror(Some(src.id().to_owned()))),
                         o.mirror_source == src.id(),
                     ));
