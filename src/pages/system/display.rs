@@ -6,7 +6,9 @@ mod arrangement;
 pub(super) use arrangement::{Arrangement, PreviewClock};
 
 use super::{
-    Action, Control, Row, RowPresentation, Snapshot, safe_text,
+    Action, Control, Row, RowPresentation, Snapshot,
+    brightness::Brightness,
+    safe_text,
     worker::{Remote, RequestGate, Source},
 };
 use crate::navigation::Page;
@@ -452,6 +454,7 @@ pub(super) fn create(page: Page, ev: &Rc<EventLoop>) -> Option<Rc<dyn Source>> {
 struct Display {
     remote: Remote<State>,
     preview: RefCell<Option<Preview>>,
+    brightness: Brightness,
 }
 impl Display {
     fn new(ev: &Rc<EventLoop>) -> Self {
@@ -470,6 +473,7 @@ impl Display {
                 },
             ),
             preview: RefCell::new(None),
+            brightness: Brightness::new(ev),
         }
     }
     fn client(&self, owner: &str) -> Result<DisplayClient, String> {
@@ -479,12 +483,13 @@ impl Display {
         ))
     }
     fn reconcile(&self, owner: &str, s: &State) {
-        if self
-            .preview
-            .borrow()
-            .as_ref()
-            .is_some_and(|p| !p.matches(owner, s))
-        {
+        if self.preview.borrow().as_ref().is_some_and(|p| {
+            // A replaced owner or a valid current state can retire an
+            // owned preview. An unavailable state from the same owner
+            // is not proof of rollback; preserve only the old exact
+            // token (never offer actions against unavailable state).
+            p.target.owner != owner || (s.available() && !p.matches(owner, s))
+        }) {
             self.preview.replace(None);
         }
     }
@@ -494,17 +499,51 @@ impl Source for Display {
         match self.remote.observe(false) {
             Ok((owner, s)) => {
                 self.reconcile(&owner, &s);
-                observed_snapshot(&owner, &s, self.preview.borrow().as_ref())
+                let snapshot = observed_snapshot(&owner, &s, self.preview.borrow().as_ref());
+                if s.preview_token.is_empty() {
+                    self.brightness
+                        .append(snapshot, self.preview.borrow().is_none())
+                } else {
+                    // Do not introduce another adjustment while the actual
+                    // display-mode preview is awaiting confirmation.
+                    snapshot
+                }
             }
-            Err(e) => unavailable(e),
+            Err(e) => self
+                .brightness
+                .append(unavailable(e), self.preview.borrow().is_none()),
         }
     }
     fn request(&self, action: Action, gate: &RequestGate<'_>) -> Result<String, String> {
         if action == Action::RefreshDisplay {
+            // Refresh the independent hardware observation even when the
+            // compositor display configuration is not currently available.
+            self.brightness.refresh();
             self.remote.observe(true)?;
             return Ok("Display configuration refreshed.".into());
         }
         match action {
+            Action::Brightness {
+                expected,
+                target: Some(percent),
+            } => {
+                // A fresh compositor observation, not its signal cache,
+                // is required before adjusting brightness. An independent
+                // backlight remains available when mode state genuinely is
+                // unavailable, unless this page has an unresolved own
+                // preview. This is a conservative preflight, not a claim
+                // of atomic exclusion between independent system services.
+                if let Ok((owner, state)) = self.remote.observe(true) {
+                    self.reconcile(&owner, &state);
+                    if !state.preview_token.is_empty() {
+                        return Err("Wait for the current display preview to finish.".into());
+                    }
+                }
+                if self.preview.borrow().is_some() {
+                    return Err("The earlier display preview is unresolved. Refresh before adjusting brightness.".into());
+                }
+                self.brightness.set(&expected, percent, gate)
+            }
             Action::Display { target, id, edit } => {
                 let state = self.remote.fresh(&target.owner)?;
                 self.reconcile(&target.owner, &state);

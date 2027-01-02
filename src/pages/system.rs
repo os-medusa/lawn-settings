@@ -1,5 +1,6 @@
 //! Desktop-independent settings. Only the current page retains real clients;
 //! GPUI receives immutable observations from a bounded owner-loop worker.
+mod brightness;
 mod display;
 mod display_confirmation;
 mod display_controls;
@@ -18,6 +19,7 @@ use gpui::{
     AnyView, App, AppContext, Context, Entity, Render, Subscription, Task, Window, div, prelude::*,
     px,
 };
+use lawn_clients::brightness::{MAX_PERCENT, MIN_PERCENT};
 use lawn_toolkit::ui::{
     base_theme::tokens,
     controls::{button, button_with_state, radio, switch},
@@ -101,6 +103,10 @@ pub(super) enum Action {
         selected: dock_material::Material,
     },
     RefreshDisplay,
+    Brightness {
+        expected: lawn_clients::brightness::BacklightObservation,
+        target: Option<u8>,
+    },
     Display {
         target: display::Target,
         id: String,
@@ -165,6 +171,18 @@ impl Action {
             change
                 .range()
                 .map(|(range, value)| (SliderRange::Keyboard(range), value))
+        } else if let Self::Brightness {
+            expected,
+            target: None,
+        } = self
+        {
+            let actual = expected.percent();
+            Some((
+                SliderRange::Brightness {
+                    observed_zero: actual == 0,
+                },
+                f64::from(actual),
+            ))
         } else {
             None
         }
@@ -185,6 +203,24 @@ impl Action {
             Some(Self::Keyboard {
                 owner: owner.clone(),
                 change: change.with_range(value)?,
+            })
+        } else if let Self::Brightness {
+            expected,
+            target: None,
+        } = self
+        {
+            // No request to turn a backlight off. Preserve a reported 0%
+            // as the initial observed value rather than clamping the UI.
+            if !value.is_finite()
+                || value.fract() != 0.
+                || !(f64::from(MIN_PERCENT)..=f64::from(MAX_PERCENT)).contains(&value)
+                || value as u8 == expected.percent()
+            {
+                return None;
+            }
+            Some(Self::Brightness {
+                expected: expected.clone(),
+                target: Some(value as u8),
             })
         } else {
             None
@@ -216,6 +252,21 @@ impl Action {
         {
             return owner == o && device == d && change.matches_offer(*c);
         }
+        if let (
+            Self::Brightness {
+                expected,
+                target: Some(value),
+            },
+            Self::Brightness {
+                expected: observed,
+                target: None,
+            },
+        ) = (self, offer)
+        {
+            return expected == observed
+                && (MIN_PERCENT..=MAX_PERCENT).contains(value)
+                && *value != expected.percent();
+        }
         if self == offer {
             return true;
         }
@@ -230,18 +281,29 @@ impl Action {
 enum SliderRange {
     Pointer(pointer::Range),
     Keyboard(keyboard::RepeatRange),
+    Brightness { observed_zero: bool },
 }
 impl SliderRange {
     fn bounds(self) -> (f64, f64, f64) {
         match self {
             Self::Pointer(r) => r.bounds(),
             Self::Keyboard(r) => r.bounds(),
+            Self::Brightness { observed_zero } => (
+                if observed_zero {
+                    0.
+                } else {
+                    f64::from(MIN_PERCENT)
+                },
+                f64::from(MAX_PERCENT),
+                1.,
+            ),
         }
     }
     fn display(self, v: f64) -> String {
         match self {
             Self::Pointer(r) => r.display(v),
             Self::Keyboard(r) => r.display(v),
+            Self::Brightness { .. } => format!("{v:.0}%"),
         }
     }
 }
@@ -948,6 +1010,7 @@ impl Render for SystemView {
                     // Never include a preview token in focus keys.
                     let id = gpui::SharedString::from(match &control.action {
                         Action::RefreshDisplay => format!("display:{revision}:refresh"),
+                        Action::Brightness { .. } => format!("display:{revision}:backlight"),
                         Action::Display { id, edit, .. } => {
                             format!(
                                 "display:{revision}:monitor:{id:?}:{edit:?}:{row_index}:{index}"
@@ -1017,6 +1080,7 @@ impl Render for SystemView {
                                             cx.listener(move |this, _, _, cx| {
                                                 if this.revision == revision
                                                     && this.pending.is_none()
+                                                    && !this.owned_display_preview()
                                                 {
                                                     let value = slider.read(cx).value();
                                                     if let Some(action) =
