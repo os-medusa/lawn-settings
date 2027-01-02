@@ -6,7 +6,7 @@ mod arrangement;
 pub(super) use arrangement::Arrangement;
 
 use super::{
-    Action, Control, Row, Snapshot, safe_text,
+    Action, Control, Row, RowPresentation, Snapshot, safe_text,
     worker::{Remote, RequestGate, Source},
 };
 use crate::navigation::Page;
@@ -323,7 +323,8 @@ fn observed_snapshot(owner: &str, state: &State, owned: Option<&Preview>) -> Sna
             continue;
         }
         if let Some(mode) = o.selected_mode() {
-            let mut row = Row::new("Resolution", format!("{} × {}", mode.width, mode.height));
+            let mut row = Row::new("Resolution", format!("{} × {}", mode.width, mode.height))
+                .present_as(RowPresentation::Combo);
             let recommended_index = o.recommended_resolution_index();
             for (idx, (w, h)) in o.resolutions().into_iter().enumerate() {
                 let recommended = recommended_index == Some(idx);
@@ -340,7 +341,8 @@ fn observed_snapshot(owner: &str, state: &State, owned: Option<&Preview>) -> Sna
             let mut row = Row::new(
                 "Refresh rate",
                 format!("{:.2} Hz", f64::from(mode.refresh_milli_hz) / 1000.),
-            );
+            )
+            .present_as(RowPresentation::Combo);
             for idx in o.refresh_modes() {
                 let mode = &o.physical.modes[idx];
                 row = row.control(Control::radio(
@@ -352,7 +354,8 @@ fn observed_snapshot(owner: &str, state: &State, owned: Option<&Preview>) -> Sna
             s = s.row(row.for_display(o.id()));
         }
         if ca & SCALE != 0 {
-            let mut row = Row::new("Scale", scale_label(o.scale120));
+            let mut row =
+                Row::new("Scale", scale_label(o.scale120)).present_as(RowPresentation::Combo);
             for v in scale_choices(o) {
                 row = row.control(Control::radio(
                     format!(
@@ -371,7 +374,7 @@ fn observed_snapshot(owner: &str, state: &State, owned: Option<&Preview>) -> Sna
             s = s.row(row.for_display(o.id()));
         }
         if ca & ROTATION != 0 {
-            let mut row = Row::new("Orientation", "");
+            let mut row = Row::new("Orientation", "").present_as(RowPresentation::Segments);
             for (v, label) in [(0, "Normal"), (1, "Left"), (2, "Inverted"), (3, "Right")] {
                 row = row.control(Control::radio(
                     label,
@@ -385,7 +388,8 @@ fn observed_snapshot(owner: &str, state: &State, owned: Option<&Preview>) -> Sna
             let mut row = Row::new(
                 "Placement",
                 format!("X {} · Y {}", o.position.0, o.position.1),
-            );
+            )
+            .present_as(RowPresentation::Placement);
             for (side, label) in [
                 (Side::Left, "Left of primary"),
                 (Side::Right, "Right of primary"),

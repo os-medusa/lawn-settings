@@ -217,7 +217,11 @@ impl Arrangement {
                     .map(|n| (n + 1).to_string())
                     .collect::<Vec<_>>()
                     .join(" / ");
-                let title = format!("{numbers}{}", if group.primary { " · Primary" } else { "" });
+                let title = format!(
+                    "{}{numbers}{}",
+                    if highlighted { "✓ " } else { "" },
+                    if group.primary { " · Primary" } else { "" }
+                );
                 let mut label = group
                     .monitors
                     .iter()
@@ -249,26 +253,23 @@ impl Arrangement {
                                 .w_full()
                                 .h_full()
                                 .rounded(t.radius.sm)
-                                .border_1()
+                                .border(px(if highlighted { 2. } else { 1. }))
                                 .border_color(if highlighted {
                                     colors.primary
                                 } else {
-                                    colors.border
+                                    colors.muted_foreground
                                 })
                                 .bg(if highlighted {
-                                    colors.primary
+                                    colors.secondary
                                 } else {
                                     colors.surface
                                 })
-                                .text_color(if highlighted {
-                                    colors.primary_foreground
-                                } else {
-                                    colors.foreground
-                                })
+                                .text_color(colors.foreground)
                                 .flex_col()
                                 .items_center()
                                 .justify_center()
                                 .overflow_hidden()
+                                .hover(move |s| s.bg(colors.accent))
                                 .focus_visible(move |s| s.border_color(colors.ring))
                                 .child(
                                     div()

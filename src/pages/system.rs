@@ -1,6 +1,7 @@
 //! Desktop-independent settings. Only the current page retains real clients;
 //! GPUI receives immutable observations from a bounded owner-loop worker.
 mod display;
+mod display_controls;
 mod dock_material;
 mod general;
 mod hardware;
@@ -10,6 +11,7 @@ mod pointer;
 mod worker;
 
 use crate::{navigation::Page, style};
+use display_controls::CompactControl;
 use gpui::{
     AnyView, App, AppContext, Context, Entity, Render, Subscription, Task, Window, div, prelude::*,
     px,
@@ -284,12 +286,21 @@ impl Control {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum RowPresentation {
+    #[default]
+    Standard,
+    Combo,
+    Segments,
+    Placement,
+}
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Row {
     title: String,
     detail: String,
     controls: Vec<Control>,
     display: Option<String>,
+    presentation: RowPresentation,
 }
 impl Row {
     fn new(title: impl Into<String>, detail: impl Into<String>) -> Self {
@@ -298,7 +309,12 @@ impl Row {
             detail: detail.into(),
             controls: Vec::new(),
             display: None,
+            presentation: RowPresentation::Standard,
         }
+    }
+    fn present_as(mut self, presentation: RowPresentation) -> Self {
+        self.presentation = presentation;
+        self
     }
     fn for_display(mut self, id: &str) -> Self {
         self.display = Some(id.into());
@@ -415,6 +431,7 @@ struct SystemView {
     input: Option<(Entity<InputState>, Entity<FieldFrame<InputMode>>)>,
     confirmation: Option<(u64, Action, String)>,
     sliders: BTreeMap<(usize, usize), (Entity<Slider>, Subscription)>,
+    compact: BTreeMap<usize, CompactControl>,
     _updates: Task<()>,
 }
 impl SystemView {
@@ -477,6 +494,7 @@ impl SystemView {
             input,
             confirmation: None,
             sliders: BTreeMap::new(),
+            compact: BTreeMap::new(),
             _updates: updates,
         }
     }
@@ -513,6 +531,7 @@ impl SystemView {
         }
         self.arrangement = observed.snapshot.arrangement;
         self.rows = observed.snapshot.rows;
+        self.rebuild_compact(cx);
         self.sliders.clear();
         for (row_index, row) in self.rows.iter().enumerate() {
             for (index, control) in row.controls.iter().enumerate() {
@@ -547,6 +566,26 @@ impl SystemView {
         }
         cx.notify();
     }
+    fn rebuild_compact(&mut self, cx: &mut Context<Self>) {
+        // Retire the exact previous widgets and their observers/menu state
+        // instead of replacing an open selector's indexed options.
+        self.compact.clear();
+        let Some(selected) = self.selected_display.as_deref() else {
+            return;
+        };
+        for (index, row) in self.rows.iter().enumerate() {
+            if row.display.as_deref() == Some(selected)
+                && matches!(
+                    row.presentation,
+                    RowPresentation::Combo | RowPresentation::Segments
+                )
+                && let Some(control) =
+                    CompactControl::new(index, row, self.revision, self.pending.is_none(), cx)
+            {
+                self.compact.insert(index, control);
+            }
+        }
+    }
     fn select_display(&mut self, revision: u64, id: &str, cx: &mut Context<Self>) {
         if revision != self.revision
             || !self
@@ -556,8 +595,11 @@ impl SystemView {
         {
             return;
         }
-        self.selected_display = Some(id.into());
-        cx.notify();
+        if self.selected_display.as_deref() != Some(id) {
+            self.selected_display = Some(id.into());
+            self.rebuild_compact(cx);
+            cx.notify();
+        }
     }
     // Only the exact offered snapshot may submit an action. A click queued
     // before a service or device replacement must not target its successor.
@@ -608,6 +650,9 @@ impl SystemView {
         self.note = match self.worker.request(revision, id, action) {
             Ok(()) => {
                 self.pending = Some(id);
+                // Retire any open selector/menu at the pending edge, then
+                // retain disabled selectors with the exact observed values.
+                self.rebuild_compact(cx);
                 for (slider, _) in self.sliders.values() {
                     slider.update(cx, |slider, cx| {
                         slider.set_enabled(false);
@@ -654,9 +699,7 @@ impl Render for SystemView {
             });
             arrangement.render(self.selected_display.as_deref(), layout.column, select, cx)
         });
-        if !preview_active && let Some(view) = arrangement_view.take() {
-            content = content.child(view);
-        }
+        let mut placement = None;
         let mut panel = style::panel(cx);
         let mut visible_rows = 0usize;
         for (row_index, row) in self.rows.iter().enumerate() {
@@ -667,140 +710,194 @@ impl Render for SystemView {
             {
                 continue;
             }
+            let compact = self.compact.get_mut(&row_index);
+            let factor = (font_size / 12.).max(1.);
+            let width = (layout.column - 2. * f32::from(spacing.lg) - 4.).max(0.);
+            let compact_horizontal = compact.is_some() && layout.column >= 430. * factor;
+            let is_compact = compact.is_some();
             let mut controls = div().flex().gap(spacing.sm).items_center().flex_wrap();
-            if row
-                .controls
-                .iter()
-                .any(|control| control.action.accepts_input())
-            {
-                if let Some((_, input)) = &self.input {
-                    controls = controls.child(div().w_full().child(input.clone()));
+            if let Some(widget) = compact {
+                let extent = if compact_horizontal {
+                    (260. * factor).min(width)
+                } else {
+                    width
+                };
+                controls = controls.child(widget.element(extent, w, cx));
+            } else {
+                if row
+                    .controls
+                    .iter()
+                    .any(|control| control.action.accepts_input())
+                {
+                    if let Some((_, input)) = &self.input {
+                        controls = controls.child(div().w_full().child(input.clone()));
+                    }
                 }
-            }
-            for (index, control) in row.controls.iter().enumerate() {
-                // Never reuse a Display action focus key for a different
-                // operation/revision (especially Refresh -> timed Keep).
-                // Never include a preview token in focus keys.
-                let id = gpui::SharedString::from(match &control.action {
-                    Action::RefreshDisplay => format!("display:{revision}:refresh"),
-                    Action::Display { id, edit, .. } => {
-                        format!("display:{revision}:monitor:{id:?}:{edit:?}:{row_index}:{index}")
-                    }
-                    Action::DisplayPreview { keep, .. } => {
-                        format!("display:{revision}:preview:{keep}")
-                    }
-                    _ => format!("action:{row_index}:{index}"),
-                });
-                let control = control.clone();
-                match control.kind {
-                    ControlKind::Radio(checked) => {
-                        let weak = cx.weak_entity();
-                        controls = controls.child(
-                            radio(
+                for (index, control) in row.controls.iter().enumerate() {
+                    // Never reuse a Display action focus key for a different
+                    // operation/revision (especially Refresh -> timed Keep).
+                    // Never include a preview token in focus keys.
+                    let id = gpui::SharedString::from(match &control.action {
+                        Action::RefreshDisplay => format!("display:{revision}:refresh"),
+                        Action::Display { id, edit, .. } => {
+                            format!(
+                                "display:{revision}:monitor:{id:?}:{edit:?}:{row_index}:{index}"
+                            )
+                        }
+                        Action::DisplayPreview { keep, .. } => {
+                            format!("display:{revision}:preview:{keep}")
+                        }
+                        _ => format!("action:{row_index}:{index}"),
+                    });
+                    let control = control.clone();
+                    match control.kind {
+                        ControlKind::Radio(checked) => {
+                            let weak = cx.weak_entity();
+                            controls = controls.child(
+                                radio(
+                                    id,
+                                    control.label.clone(),
+                                    checked,
+                                    self.pending.is_some(),
+                                    cx,
+                                )
+                                .on_change(
+                                    move |selected, _, _, cx| {
+                                        if selected && !checked {
+                                            let _ = weak.update(cx, |this, cx| {
+                                                this.activate(revision, &control, cx)
+                                            });
+                                        }
+                                    },
+                                ),
+                            );
+                        }
+                        ControlKind::Switch(checked) => {
+                            let weak = cx.weak_entity();
+                            controls = controls.child(
+                                switch(id, "", checked, self.pending.is_some(), cx)
+                                    .accessibility_label(control.label.clone())
+                                    .on_change(move |selected, _, _, cx| {
+                                        if selected != checked {
+                                            let _ = weak.update(cx, |this, cx| {
+                                                this.activate(revision, &control, cx)
+                                            });
+                                        }
+                                    }),
+                            );
+                        }
+                        ControlKind::Range => {
+                            if let Some((slider, _)) = self.sliders.get(&(row_index, index)) {
+                                let slider = slider.clone();
+                                let Some((range, actual)) = control.action.range() else {
+                                    continue;
+                                };
+                                let draft = slider.read(cx).value();
+                                controls = controls
+                                    .child(slider.clone())
+                                    .child(div().text_color(muted).child(range.display(draft)))
+                                    .child(
+                                        button_with_state(
+                                            id,
+                                            "Apply",
+                                            self.pending.is_some() || draft == actual,
+                                            w,
+                                            cx,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                if this.revision == revision
+                                                    && this.pending.is_none()
+                                                {
+                                                    let value = slider.read(cx).value();
+                                                    if let Some(action) =
+                                                        control.action.with_range(value)
+                                                    {
+                                                        this.send(revision, action, cx);
+                                                    }
+                                                }
+                                            }),
+                                        ),
+                                    );
+                            }
+                        }
+                        ControlKind::Button => {
+                            let button = button_with_state(
                                 id,
                                 control.label.clone(),
-                                checked,
                                 self.pending.is_some(),
+                                w,
                                 cx,
                             )
-                            .on_change(move |selected, _, _, cx| {
-                                if selected && !checked {
-                                    let _ = weak.update(cx, |this, cx| {
-                                        this.activate(revision, &control, cx)
-                                    });
-                                }
-                            }),
-                        );
-                    }
-                    ControlKind::Switch(checked) => {
-                        let weak = cx.weak_entity();
-                        controls = controls.child(
-                            switch(id, "", checked, self.pending.is_some(), cx)
-                                .accessibility_label(control.label.clone())
-                                .on_change(move |selected, _, _, cx| {
-                                    if selected != checked {
-                                        let _ = weak.update(cx, |this, cx| {
-                                            this.activate(revision, &control, cx)
-                                        });
-                                    }
-                                }),
-                        );
-                    }
-                    ControlKind::Range => {
-                        if let Some((slider, _)) = self.sliders.get(&(row_index, index)) {
-                            let slider = slider.clone();
-                            let Some((range, actual)) = control.action.range() else {
-                                continue;
-                            };
-                            let draft = slider.read(cx).value();
-                            controls = controls
-                                .child(slider.clone())
-                                .child(div().text_color(muted).child(range.display(draft)))
-                                .child(
-                                    button_with_state(
-                                        id,
-                                        "Apply",
-                                        self.pending.is_some() || draft == actual,
-                                        w,
-                                        cx,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            if this.revision == revision && this.pending.is_none() {
-                                                let value = slider.read(cx).value();
-                                                if let Some(action) =
-                                                    control.action.with_range(value)
-                                                {
-                                                    this.send(revision, action, cx);
-                                                }
-                                            }
-                                        },
-                                    )),
-                                );
+                            .min_w(px(80. * (font_size / 12.).max(1.)))
+                            .flex_none();
+                            controls = controls.child(button.on_click(cx.listener(
+                                move |this, _, _, cx| this.activate(revision, &control, cx),
+                            )));
                         }
-                    }
-                    ControlKind::Button => {
-                        let button = button_with_state(
-                            id,
-                            control.label.clone(),
-                            self.pending.is_some(),
-                            w,
-                            cx,
-                        )
-                        .min_w(px(80. * (font_size / 12.).max(1.)))
-                        .flex_none();
-                        controls =
-                            controls.child(button.on_click(cx.listener(move |this, _, _, cx| {
-                                this.activate(revision, &control, cx)
-                            })));
                     }
                 }
             }
-            let horizontal = row.controls.len() == 1
-                && !row.controls[0].action.accepts_input()
-                && (matches!(row.controls[0].kind, ControlKind::Switch(_))
-                    || (row.controls[0].kind == ControlKind::Button
-                        && row.controls[0].label.chars().count() <= 22))
-                && layout.column >= 380. * (font_size / 12.).max(1.);
+            let horizontal = if is_compact {
+                compact_horizontal
+            } else {
+                row.controls.len() == 1
+                    && !row.controls[0].action.accepts_input()
+                    && (matches!(row.controls[0].kind, ControlKind::Switch(_))
+                        || (row.controls[0].kind == ControlKind::Button
+                            && row.controls[0].label.chars().count() <= 22))
+                    && layout.column >= 380. * factor
+            };
+            let label = style::label(
+                cx,
+                row.title.clone(),
+                if is_compact {
+                    String::new()
+                } else {
+                    row.detail.clone()
+                },
+            );
+            let body = div()
+                .w_full()
+                .flex()
+                .min_h(px(48.))
+                .gap(spacing.md)
+                .when(horizontal, |el| el.items_center().justify_between())
+                .when(!horizontal, |el| el.flex_col())
+                .child(label.when(horizontal, |el| el.flex_1()))
+                .when(!row.controls.is_empty(), |el| {
+                    el.child(controls.when(horizontal, |el| el.flex_none()))
+                });
+            if row.presentation == RowPresentation::Placement && arrangement_view.is_some() {
+                // Reuse the actual offered directional actions adjacent to
+                // the map, without inventing drag or a second placement row.
+                placement = Some(body);
+                continue;
+            }
             if visible_rows > 0 {
                 panel = panel.child(div().mx(spacing.lg).h(px(1.)).bg(colors.border));
             }
             visible_rows += 1;
-            let label = style::label(cx, row.title.clone(), row.detail.clone());
-            panel = panel.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .min_h(px(48.))
-                    .p(spacing.lg)
-                    .gap(spacing.md)
-                    .when(horizontal, |el| el.items_center().justify_between())
-                    .when(!horizontal, |el| el.flex_col())
-                    .child(label.when(horizontal, |el| el.flex_1()))
-                    .when(!row.controls.is_empty(), |el| {
-                        el.child(controls.when(horizontal, |el| el.flex_none()))
-                    }),
-            );
+            let body = body.p(spacing.lg);
+            panel = if is_compact {
+                // A semantic group supplies the field name while the
+                // Toolkit Select/RadioGroup supplies actual value and actions.
+                panel.child(
+                    body.id(("display-field", row_index))
+                        .role(gpui::Role::Group)
+                        .aria_label(row.title.clone()),
+                )
+            } else {
+                panel.child(body)
+            };
+        }
+        if !preview_active && let Some(mut view) = arrangement_view.take() {
+            if let Some(placement) = placement.take() {
+                view = view
+                    .child(div().h(px(1.)).bg(colors.border))
+                    .child(placement);
+            }
+            content = content.child(view);
         }
         if visible_rows != 0 {
             content = content.child(panel);
