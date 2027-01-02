@@ -43,7 +43,14 @@ interfaces are available; no simulated settings or fake switches are presented.
   arrangement reflects the actual logical output geometry (including mirrors);
   select a physical display to see its controls. Changes
   require keeping the compositor-owned preview; unconfirmed changes roll back.
-  Brightness and Night Light still require independent native services.
+  The independent **Display backlight** adjusts a verified system backlight,
+  not a guessed output. For an enabled external display, choose **Read
+  brightness**: Settings offers a slider only if Framework identifies that
+  monitor and reads a DDC/CI luminance value and maximum. **Apply** reads
+  the actual value back. There is no DDC polling, software dimming, or
+  brightness write during a mode preview. DDC/CI must be enabled on the
+  monitor; the supported optional `ddcutil` provider (currently 3.0.2) and ordinary-user device access
+  must be available. Night Light is separate from hardware brightness.
 - General / Network categories and desktop-only sections keep their stable
   navigation identities. Appearance/fonts/icons/cursor, Dock/Hot Corners,
   Menu Bar, Wallpaper, Notifications, Privacy, Keyboard Shortcuts,

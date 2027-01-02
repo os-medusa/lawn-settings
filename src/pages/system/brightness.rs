@@ -46,6 +46,21 @@ impl Brightness {
         }
     }
 
+    // Clones of the same page-owned transports. Do not start a second bus
+    // owner or borrow a compositor identity from the global backlight.
+    pub(super) fn buses(&self) -> Result<(Connection, Connection), String> {
+        Ok((
+            self.system
+                .borrow()
+                .clone()
+                .ok_or("System service unavailable.")?,
+            self.session
+                .borrow()
+                .clone()
+                .ok_or("Session service unavailable.")?,
+        ))
+    }
+
     fn observe(&self, force: bool) -> Observed {
         if !force
             && !self.dirty.get()

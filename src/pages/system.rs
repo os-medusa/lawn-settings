@@ -101,6 +101,11 @@ pub(super) enum Action {
         expected: lawn_clients::brightness::BacklightObservation,
         target: Option<u8>,
     },
+    MonitorBrightness {
+        target: display::Target,
+        id: String,
+        change: display::DdcChange,
+    },
     Display {
         target: display::Target,
         id: String,
@@ -125,6 +130,29 @@ pub(super) enum Action {
 }
 
 impl Action {
+    fn display_id(&self) -> Option<&str> {
+        match self {
+            Self::Display { id, .. } | Self::MonitorBrightness { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+    fn observed_brightness(&self) -> Option<u8> {
+        match self {
+            Self::Brightness {
+                expected,
+                target: None,
+            } => Some(expected.percent()),
+            Self::MonitorBrightness {
+                change:
+                    display::DdcChange::Adjust {
+                        expected,
+                        percent: None,
+                    },
+                ..
+            } => Some(expected.percent()),
+            _ => None,
+        }
+    }
     fn accepts_input(&self) -> bool {
         matches!(self, Self::Zone { zone, .. } if zone.is_empty())
             || matches!(self, Self::AccountRealName { name, .. } if name.is_empty())
@@ -165,12 +193,7 @@ impl Action {
             change
                 .range()
                 .map(|(range, value)| (SliderRange::Keyboard(range), value))
-        } else if let Self::Brightness {
-            expected,
-            target: None,
-        } = self
-        {
-            let actual = expected.percent();
+        } else if let Some(actual) = self.observed_brightness() {
             Some((
                 SliderRange::Brightness {
                     observed_zero: actual == 0,
@@ -198,24 +221,35 @@ impl Action {
                 owner: owner.clone(),
                 change: change.with_range(value)?,
             })
-        } else if let Self::Brightness {
-            expected,
-            target: None,
-        } = self
-        {
+        } else if let Some(actual) = self.observed_brightness() {
             // No request to turn a backlight off. Preserve a reported 0%
             // as the initial observed value rather than clamping the UI.
             if !value.is_finite()
                 || value.fract() != 0.
                 || !(f64::from(MIN_PERCENT)..=f64::from(MAX_PERCENT)).contains(&value)
-                || value as u8 == expected.percent()
+                || value as u8 == actual
             {
                 return None;
             }
-            Some(Self::Brightness {
-                expected: expected.clone(),
-                target: Some(value as u8),
-            })
+            match self {
+                Self::Brightness { expected, .. } => Some(Self::Brightness {
+                    expected: expected.clone(),
+                    target: Some(value as u8),
+                }),
+                Self::MonitorBrightness {
+                    target,
+                    id,
+                    change: display::DdcChange::Adjust { expected, .. },
+                } => Some(Self::MonitorBrightness {
+                    target: target.clone(),
+                    id: id.clone(),
+                    change: display::DdcChange::Adjust {
+                        expected: expected.clone(),
+                        percent: Some(value as u8),
+                    },
+                }),
+                _ => None,
+            }
         } else {
             None
         }
@@ -260,6 +294,17 @@ impl Action {
             return expected == observed
                 && (MIN_PERCENT..=MAX_PERCENT).contains(value)
                 && *value != expected.percent();
+        }
+        if let Self::MonitorBrightness {
+            change:
+                display::DdcChange::Adjust {
+                    percent: Some(value),
+                    ..
+                },
+            ..
+        } = self
+        {
+            return offer.with_range(f64::from(*value)).as_ref() == Some(self);
         }
         if self == offer {
             return true;
@@ -830,6 +875,7 @@ impl SystemView {
     }
     fn select_display(&mut self, revision: u64, id: &str, cx: &mut Context<Self>) {
         if revision != self.revision
+            || self.pending.is_some()
             || self.owned_display_preview()
             || !self
                 .arrangement
@@ -853,8 +899,8 @@ impl SystemView {
         // A retained callback from a previously selected monitor must not
         // mutate that monitor after local selection changed, even when the
         // underlying worker revision (all offered controls) is unchanged.
-        if let Action::Display { id, .. } = &control.action
-            && self.selected_display.as_deref() != Some(id.as_str())
+        if let Some(id) = control.action.display_id()
+            && self.selected_display.as_deref() != Some(id)
         {
             return;
         }
@@ -891,7 +937,12 @@ impl SystemView {
         }
     }
     fn send(&mut self, revision: u64, action: Action, cx: &mut Context<Self>) {
-        if self.pending.is_some() {
+        if self.pending.is_some()
+            || revision != self.revision
+            || action
+                .display_id()
+                .is_some_and(|id| self.selected_display.as_deref() != Some(id))
+        {
             return;
         }
         let Some(id) = self.next_request.checked_add(1) else {
@@ -955,7 +1006,7 @@ impl Render for SystemView {
             arrangement.render(
                 self.selected_display.as_deref(),
                 layout.column,
-                !blocked,
+                !blocked && self.pending.is_none(),
                 select,
                 cx,
             )
@@ -1005,6 +1056,9 @@ impl Render for SystemView {
                     let id = gpui::SharedString::from(match &control.action {
                         Action::RefreshDisplay => format!("display:{revision}:refresh"),
                         Action::Brightness { .. } => format!("display:{revision}:backlight"),
+                        Action::MonitorBrightness { id, .. } => {
+                            format!("display:{revision}:ddc:{id:?}:{index}")
+                        }
                         Action::Display { id, edit, .. } => {
                             format!(
                                 "display:{revision}:monitor:{id:?}:{edit:?}:{row_index}:{index}"

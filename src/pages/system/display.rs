@@ -3,7 +3,9 @@
 //! Every configuration is a compositor-owned preview; only this page's exact
 //! preview may be kept or reverted. The compositor owns rollback and storage.
 mod arrangement;
+mod ddc;
 pub(super) use arrangement::{Arrangement, PreviewClock};
+pub(super) use ddc::DdcChange;
 
 use super::{
     Action, Control, Row, RowPresentation, Snapshot,
@@ -455,6 +457,7 @@ struct Display {
     remote: Remote<State>,
     preview: RefCell<Option<Preview>>,
     brightness: Brightness,
+    ddc: ddc::MonitorBrightness,
 }
 impl Display {
     fn new(ev: &Rc<EventLoop>) -> Self {
@@ -474,6 +477,7 @@ impl Display {
             ),
             preview: RefCell::new(None),
             brightness: Brightness::new(ev),
+            ddc: ddc::MonitorBrightness::default(),
         }
     }
     fn client(&self, owner: &str) -> Result<DisplayClient, String> {
@@ -499,7 +503,9 @@ impl Source for Display {
         match self.remote.observe(false) {
             Ok((owner, s)) => {
                 self.reconcile(&owner, &s);
-                let snapshot = observed_snapshot(&owner, &s, self.preview.borrow().as_ref());
+                let owned = self.preview.borrow();
+                let mut snapshot = observed_snapshot(&owner, &s, owned.as_ref());
+                self.ddc.append(&mut snapshot, &owner, &s, owned.is_none());
                 if s.preview_token.is_empty() {
                     self.brightness
                         .append(snapshot, self.preview.borrow().is_none())
@@ -509,20 +515,26 @@ impl Source for Display {
                     snapshot
                 }
             }
-            Err(e) => self
-                .brightness
-                .append(unavailable(e), self.preview.borrow().is_none()),
+            Err(e) => {
+                self.ddc.clear();
+                self.brightness
+                    .append(unavailable(e), self.preview.borrow().is_none())
+            }
         }
     }
     fn request(&self, action: Action, gate: &RequestGate<'_>) -> Result<String, String> {
         if action == Action::RefreshDisplay {
             // Refresh the independent hardware observation even when the
             // compositor display configuration is not currently available.
+            self.ddc.clear();
             self.brightness.refresh();
             self.remote.observe(true)?;
             return Ok("Display configuration refreshed.".into());
         }
         match action {
+            Action::MonitorBrightness { target, id, change } => {
+                self.ddc_request(target, &id, change, gate)
+            }
             Action::Brightness {
                 expected,
                 target: Some(percent),
@@ -649,7 +661,7 @@ impl Drop for Display {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn two_displays() -> State {
+    pub(super) fn two_displays() -> State {
         use lawn_clients::display::{LogicalDisplay, Mode, PhysicalDisplay, Placement};
         let physical = |id: &str, capabilities| PhysicalDisplay {
             session_id: id.into(),
