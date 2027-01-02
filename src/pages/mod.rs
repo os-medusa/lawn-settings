@@ -3,6 +3,8 @@
 mod network;
 mod system;
 
+pub(crate) use system::{DisplayConfirmation, SystemView};
+
 use crate::navigation::Page;
 use gpui::{AnyView, App, Window};
 use lawn_toolkit::ui::scroll_view::ScrollView;

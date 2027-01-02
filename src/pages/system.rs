@@ -1,6 +1,7 @@
 //! Desktop-independent settings. Only the current page retains real clients;
 //! GPUI receives immutable observations from a bounded owner-loop worker.
 mod display;
+mod display_confirmation;
 mod display_controls;
 mod dock_material;
 mod general;
@@ -11,6 +12,7 @@ mod pointer;
 mod worker;
 
 use crate::{navigation::Page, style};
+pub(crate) use display_confirmation::DisplayConfirmation;
 use display_controls::CompactControl;
 use gpui::{
     AnyView, App, AppContext, Context, Entity, Render, Subscription, Task, Window, div, prelude::*,
@@ -459,7 +461,7 @@ struct PreviewTimer {
     current: bool,
     _task: Option<Task<()>>,
 }
-struct SystemView {
+pub(crate) struct SystemView {
     worker: worker::Worker,
     revision: u64,
     next_request: u64,
@@ -707,6 +709,49 @@ impl SystemView {
         self.preview_seconds().is_some_and(|seconds| seconds > 0)
     }
 
+    fn owned_display_preview(&self) -> bool {
+        // Only a current owned observation can lock the Settings window.
+        // Unavailable state withdraws the modal and exposes the genuine
+        // Refresh/navigation controls; the dormant negative clock bound is
+        // retained separately and never implies rollback or authority.
+        self.preview_timer
+            .as_ref()
+            .is_some_and(|timer| timer.current && timer.clock.owned())
+    }
+
+    fn preview_control(&self, keep: bool) -> Option<&Control> {
+        let clock = self.arrangement.as_ref()?.preview_clock()?;
+        let timer = self.preview_timer.as_ref()?;
+        if !timer.current || &timer.clock != clock {
+            return None;
+        }
+        self.rows
+            .iter()
+            .filter(|row| row.presentation == RowPresentation::Preview)
+            .flat_map(|row| &row.controls)
+            .find(|control| {
+                matches!(&control.action,
+                Action::DisplayPreview { target, token, keep: offered }
+                if *offered == keep && clock.owns(target, token))
+            })
+    }
+
+    pub(crate) fn display_confirmation(&self) -> Option<DisplayConfirmation> {
+        let timer = self
+            .preview_timer
+            .as_ref()
+            .filter(|timer| timer.current && timer.clock.owned())?;
+        Some(DisplayConfirmation::new(
+            timer.clock.clone(),
+            self.revision,
+            self.preview_seconds(),
+            self.pending.is_some(),
+            self.preview_control(true).cloned(),
+            self.preview_control(false).cloned(),
+            self.note.clone(),
+        ))
+    }
+
     fn rebuild_compact(&mut self, cx: &mut Context<Self>) {
         // Retire the exact previous widgets and their observers/menu state
         // instead of replacing an open selector's indexed options.
@@ -729,6 +774,7 @@ impl SystemView {
     }
     fn select_display(&mut self, revision: u64, id: &str, cx: &mut Context<Self>) {
         if revision != self.revision
+            || self.owned_display_preview()
             || !self
                 .arrangement
                 .as_ref()
@@ -756,21 +802,14 @@ impl SystemView {
         {
             return;
         }
-        // A previously painted Keep button may be clicked at the
-        // deadline. The authoritative worker still validates the exact
-        // owner, token, revision and actual compositor state.
-        if let Action::DisplayPreview {
-            target,
-            token,
-            keep: true,
-        } = &control.action
-            && (!self.may_keep_preview()
-                || !self
-                    .arrangement
-                    .as_ref()
-                    .and_then(display::Arrangement::preview_clock)
-                    .is_some_and(|clock| clock.owns(target, token)))
-        {
+        // Only the exact currently offered owned preview controls can
+        // decide a transaction. In particular, stale inline/background
+        // callbacks cannot submit another command while its modal is open.
+        if let Action::DisplayPreview { keep, .. } = &control.action {
+            if self.preview_control(*keep) != Some(control) || (*keep && !self.may_keep_preview()) {
+                return;
+            }
+        } else if self.owned_display_preview() {
             return;
         }
         let action = if control.action.accepts_input() {
@@ -850,19 +889,29 @@ impl Render for SystemView {
             content = content.child(style::notice(cx, self.note.clone()));
         }
         let preview_seconds = self.preview_seconds();
-        let keep_available = self.may_keep_preview();
+        let blocked = self.owned_display_preview();
         let revision = self.revision;
         let mut arrangement_view = self.arrangement.as_ref().map(|arrangement| {
             let weak = cx.weak_entity();
             let select: Rc<dyn Fn(&str, &mut App)> = Rc::new(move |id, cx| {
                 let _ = weak.update(cx, |view, cx| view.select_display(revision, id, cx));
             });
-            arrangement.render(self.selected_display.as_deref(), layout.column, select, cx)
+            arrangement.render(
+                self.selected_display.as_deref(),
+                layout.column,
+                !blocked,
+                select,
+                cx,
+            )
         });
         let mut placement = None;
         let mut panel = style::panel(cx);
         let mut visible_rows = 0usize;
         for (row_index, row) in self.rows.iter().enumerate() {
+            // The owned actions exist only in the window's modal host.
+            if blocked && row.presentation == RowPresentation::Preview {
+                continue;
+            }
             if row
                 .display
                 .as_deref()
@@ -918,7 +967,7 @@ impl Render for SystemView {
                                     id,
                                     control.label.clone(),
                                     checked,
-                                    self.pending.is_some(),
+                                    blocked || self.pending.is_some(),
                                     cx,
                                 )
                                 .on_change(
@@ -935,7 +984,7 @@ impl Render for SystemView {
                         ControlKind::Switch(checked) => {
                             let weak = cx.weak_entity();
                             controls = controls.child(
-                                switch(id, "", checked, self.pending.is_some(), cx)
+                                switch(id, "", checked, blocked || self.pending.is_some(), cx)
                                     .accessibility_label(control.label.clone())
                                     .on_change(move |selected, _, _, cx| {
                                         if selected != checked {
@@ -960,7 +1009,7 @@ impl Render for SystemView {
                                         button_with_state(
                                             id,
                                             "Apply",
-                                            self.pending.is_some() || draft == actual,
+                                            blocked || self.pending.is_some() || draft == actual,
                                             w,
                                             cx,
                                         )
@@ -982,11 +1031,7 @@ impl Render for SystemView {
                             }
                         }
                         ControlKind::Button => {
-                            let disabled = self.pending.is_some()
-                                || (matches!(
-                                    control.action,
-                                    Action::DisplayPreview { keep: true, .. }
-                                ) && !keep_available);
+                            let disabled = blocked || self.pending.is_some();
                             let button =
                                 button_with_state(id, control.label.clone(), disabled, w, cx)
                                     .min_w(px(80. * (font_size / 12.).max(1.)))

@@ -3,7 +3,8 @@ use crate::{
     pages, style,
 };
 use gpui::{
-    AnyView, AppContext, Context, Entity, Render, SharedString, Window, div, prelude::*, px,
+    AnyView, App, AppContext, Context, Entity, EntityId, FocusHandle, Render, SharedString,
+    Subscription, Window, div, prelude::*, px,
 };
 use lawn_toolkit::ui::{
     base_theme::{color, tokens},
@@ -28,6 +29,65 @@ pub(crate) struct SettingsWindow {
     sidebar_scroll: ScrollView,
     content_scroll: Rc<ScrollView>,
     active: Option<AnyView>,
+    _display_watch: Option<Subscription>,
+    display_heading: FocusHandle,
+    display_modal: Option<DisplayModal>,
+}
+
+// One retained focus scope per actual owned preview lifetime. Keeping it
+// through countdown repaint and worker request completion avoids reopening
+// or transferring a previous transaction's keyboard focus to a new one.
+struct DisplayModal {
+    source: EntityId,
+    period: pages::DisplayConfirmation,
+    host: FocusHandle,
+    revert: FocusHandle,
+    keep: FocusHandle,
+}
+impl DisplayModal {
+    fn new(source: EntityId, period: pages::DisplayConfirmation, cx: &mut App) -> Self {
+        Self {
+            source,
+            period,
+            host: cx.focus_handle(),
+            revert: cx.focus_handle(),
+            keep: cx.focus_handle(),
+        }
+    }
+    fn matches(&self, source: EntityId, period: &pages::DisplayConfirmation) -> bool {
+        self.source == source && self.period.same_period(period)
+    }
+    fn contains_focus(&self, w: &Window) -> bool {
+        self.host.is_focused(w) || self.revert.is_focused(w) || self.keep.is_focused(w)
+    }
+    fn safe_focus(&self, state: &pages::DisplayConfirmation, w: &mut Window, cx: &mut App) {
+        if state.revert_enabled() {
+            self.revert.focus(w, cx);
+        } else {
+            self.host.focus(w, cx);
+        }
+    }
+    fn confine_focus(&self, state: &pages::DisplayConfirmation, w: &mut Window, cx: &mut App) {
+        if !self.contains_focus(w)
+            || (self.keep.is_focused(w) && !state.keep_enabled())
+            || (self.revert.is_focused(w) && !state.revert_enabled())
+        {
+            self.safe_focus(state, w, cx);
+        }
+    }
+    fn tab(&self, state: &pages::DisplayConfirmation, reverse: bool, w: &mut Window, cx: &mut App) {
+        match (state.revert_enabled(), state.keep_enabled()) {
+            (true, true) => {
+                if self.revert.is_focused(w) || (reverse && !self.keep.is_focused(w)) {
+                    self.keep.focus(w, cx);
+                } else {
+                    self.revert.focus(w, cx);
+                }
+            }
+            (false, true) => self.keep.focus(w, cx),
+            _ => self.safe_focus(state, w, cx),
+        }
+    }
 }
 impl SettingsWindow {
     pub(crate) fn new(page: Page, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -56,7 +116,7 @@ impl SettingsWindow {
         let editor = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
         let search = cx.new(|cx| FieldFrame::search(&editor, "Search settings", cx));
         cx.subscribe(&editor, |this, field, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
+            if matches!(event, InputEvent::Change) && !this.display_confirmation_active(cx) {
                 this.query = field.read(cx).value().to_string();
                 this.sidebar_scroll = ScrollView::new();
                 cx.notify();
@@ -69,6 +129,7 @@ impl SettingsWindow {
         })
         .detach();
 
+        let _display_watch = Self::watch_display(page, active.as_ref(), cx);
         Self {
             history: History::new(page),
             search,
@@ -76,19 +137,53 @@ impl SettingsWindow {
             sidebar_scroll: ScrollView::new(),
             content_scroll,
             active,
+            _display_watch,
+            display_heading: cx.focus_handle(),
+            display_modal: None,
         }
     }
 
+    fn display_view(page: Page, active: Option<&AnyView>) -> Option<Entity<pages::SystemView>> {
+        if page == Page::Display {
+            active?.clone().downcast().ok()
+        } else {
+            None
+        }
+    }
+    fn watch_display(
+        page: Page,
+        active: Option<&AnyView>,
+        cx: &mut Context<Self>,
+    ) -> Option<Subscription> {
+        let source = Self::display_view(page, active)?;
+        // The actual page observation (including timer-only repaint) is
+        // the only owner of modal visibility; no duplicated polling/worker.
+        Some(cx.observe(&source, |_, _, cx| cx.notify()))
+    }
+    fn display_confirmation(
+        &self,
+        cx: &App,
+    ) -> Option<(Entity<pages::SystemView>, pages::DisplayConfirmation)> {
+        let source = Self::display_view(self.history.current(), self.active.as_ref())?;
+        let period = source.read(cx).display_confirmation()?;
+        Some((source, period))
+    }
+    fn display_confirmation_active(&self, cx: &App) -> bool {
+        self.display_confirmation(cx).is_some()
+    }
+
     fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        if self.history.navigate(page) {
+        if !self.display_confirmation_active(cx) && self.history.navigate(page) {
             self.open(page, window, cx);
         }
     }
 
     fn open(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self._display_watch = None;
         self.active = None;
         self.content_scroll = Rc::new(ScrollView::new());
         self.active = pages::view(page, window, cx, &self.content_scroll);
+        self._display_watch = Self::watch_display(page, self.active.as_ref(), cx);
         cx.notify();
     }
 
@@ -108,6 +203,7 @@ impl SettingsWindow {
         page: Page,
         selected: bool,
         sidebar: bool,
+        blocked: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -142,6 +238,7 @@ impl SettingsWindow {
         };
         let icon = ThemeIcon::new(item.icon, if sidebar { 20. } else { 24. }).element(window, cx);
         Button::new(id)
+            .disabled(blocked)
             .accessibility_label(aria)
             .focus_visible(move |style| style.border_color(focus))
             .border(px(1.))
@@ -189,6 +286,31 @@ impl SettingsWindow {
 }
 impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let confirmation = self.display_confirmation(cx);
+        let blocked = confirmation.is_some();
+        if let Some((source, period)) = confirmation.as_ref() {
+            if !self
+                .display_modal
+                .as_ref()
+                .is_some_and(|modal| modal.matches(source.entity_id(), period))
+            {
+                // Each actual new preview receives new focus handles. The
+                // period is not a UI key or a new request capability.
+                let modal = DisplayModal::new(source.entity_id(), period.clone(), cx);
+                modal.safe_focus(period, window, cx);
+                self.display_modal = Some(modal);
+            }
+            if let Some(modal) = &self.display_modal {
+                modal.confine_focus(period, window, cx);
+            }
+        } else if let Some(modal) = self.display_modal.take() {
+            if modal.contains_focus(window) && self.history.current() == Page::Display {
+                // The edited control may have been retired by the actual
+                // mode revision. Restore to the stable page heading, never
+                // to a stale index or previous Keep button.
+                self.display_heading.focus(window, cx);
+            }
+        }
         let t = tokens(cx);
         let colors = t.colors;
         let spacing = t.spacing;
@@ -229,8 +351,9 @@ impl Render for SettingsWindow {
             previous_group = Some(item.group);
             let selected =
                 item.page == page || (!in_search && page.info().parent == Some(item.page));
-            sidebar_items =
-                sidebar_items.child(Self::route_row(item.page, selected, true, window, cx));
+            sidebar_items = sidebar_items.child(Self::route_row(
+                item.page, selected, true, blocked, window, cx,
+            ));
         }
         if !found {
             sidebar_items = sidebar_items.child(
@@ -261,13 +384,38 @@ impl Render for SettingsWindow {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child("Settings"),
                     )
-                    .child(self.search.clone()),
+                    // Do not mount an interactive editor while the display
+                    // dialog owns the window, or let it receive old input.
+                    .when(!blocked, |el| el.child(self.search.clone()))
+                    .when(blocked, |el| {
+                        el.child(
+                            div()
+                                .w_full()
+                                .min_h(px(30.))
+                                .px(spacing.md)
+                                .flex()
+                                .items_center()
+                                .text_color(mute)
+                                .child(if in_search {
+                                    self.query.clone()
+                                } else {
+                                    "Search settings".into()
+                                }),
+                        )
+                    }),
             )
             .child(
-                div().flex_1().min_h(px(0.)).child(
-                    self.sidebar_scroll
-                        .element("navigation-scroll", sidebar_items),
-                ),
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .when(blocked, |el| el.overflow_hidden())
+                    .child(if blocked {
+                        sidebar_items.into_any_element()
+                    } else {
+                        self.sidebar_scroll
+                            .element("navigation-scroll", sidebar_items)
+                            .into_any_element()
+                    }),
             );
 
         let controls = div()
@@ -275,21 +423,29 @@ impl Render for SettingsWindow {
             .items_center()
             .gap(spacing.md)
             .child(
-                button_with_state("history-back", "‹", !self.history.can_back(), window, cx)
-                    .w(px(34.))
-                    .min_h(px(32.))
-                    .accessibility_label("Back")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if let Some(page) = this.history.back() {
-                            this.open(page, window, cx);
-                        }
-                    })),
+                button_with_state(
+                    "history-back",
+                    "‹",
+                    blocked || !self.history.can_back(),
+                    window,
+                    cx,
+                )
+                .w(px(34.))
+                .min_h(px(32.))
+                .accessibility_label("Back")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if !this.display_confirmation_active(cx)
+                        && let Some(page) = this.history.back()
+                    {
+                        this.open(page, window, cx);
+                    }
+                })),
             )
             .child(
                 button_with_state(
                     "history-forward",
                     "›",
-                    !self.history.can_forward(),
+                    blocked || !self.history.can_forward(),
                     window,
                     cx,
                 )
@@ -297,7 +453,9 @@ impl Render for SettingsWindow {
                 .min_h(px(32.))
                 .accessibility_label("Forward")
                 .on_click(cx.listener(|this, _, window, cx| {
-                    if let Some(page) = this.history.forward() {
+                    if !this.display_confirmation_active(cx)
+                        && let Some(page) = this.history.forward()
+                    {
                         this.open(page, window, cx);
                     }
                 })),
@@ -329,6 +487,9 @@ impl Render for SettingsWindow {
                     )
                     .child(
                         div()
+                            .when(page == Page::Display && !blocked, |el| {
+                                el.track_focus(&self.display_heading)
+                            })
                             .text_size(typography.xl.size * 1.6)
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(page.info().title),
@@ -345,7 +506,7 @@ impl Render for SettingsWindow {
                 routes = routes.child(div().mx(spacing.md).h(px(1.)).bg(colors.border));
             }
             has_routes = true;
-            routes = routes.child(Self::route_row(child, false, false, window, cx));
+            routes = routes.child(Self::route_row(child, false, false, blocked, window, cx));
         }
         let mut body = div()
             .w_full()
@@ -374,8 +535,9 @@ impl Render for SettingsWindow {
             );
         }
 
-        div()
+        let mut root = div()
             .size_full()
+            .relative()
             .flex()
             .bg(background)
             .text_color(text)
@@ -403,20 +565,65 @@ impl Render for SettingsWindow {
                             .child(header),
                     )
                     .child(
-                        div().flex_1().min_h(px(0.)).child(
-                            self.content_scroll.element(
-                                "settings-content",
-                                div()
+                        div()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .when(blocked, |el| el.overflow_hidden())
+                            .child({
+                                let body = div()
                                     .w_full()
                                     .flex()
                                     .flex_col()
                                     .items_center()
                                     .px(px(layout.padding))
                                     .py(spacing.xl)
-                                    .child(body),
-                            ),
-                        ),
+                                    .child(body);
+                                if blocked {
+                                    body.into_any_element()
+                                } else {
+                                    self.content_scroll
+                                        .element("settings-content", body)
+                                        .into_any_element()
+                                }
+                            }),
                     ),
             )
+            // Base's Dialog has a genuine modal host, but Settings is a
+            // direct GPUI root, not Base's Root wrapper. Confine Tab here
+            // without changing keyboard behavior on unrelated pages.
+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let Some((source, period)) = this.display_confirmation(cx) else {
+                    return;
+                };
+                let Some(modal) = this
+                    .display_modal
+                    .as_ref()
+                    .filter(|modal| modal.matches(source.entity_id(), &period))
+                else {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                };
+                if !modal.contains_focus(window) {
+                    modal.safe_focus(&period, window, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "tab" {
+                    modal.tab(&period, event.keystroke.modifiers.shift, window, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }));
+        if let (Some((source, period)), Some(modal)) = (confirmation, self.display_modal.as_ref()) {
+            root = root.child(period.element(
+                &source,
+                &modal.host,
+                &modal.revert,
+                &modal.keep,
+                window,
+                cx,
+            ));
+        }
+        root
     }
 }

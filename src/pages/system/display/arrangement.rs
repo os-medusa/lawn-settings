@@ -60,6 +60,10 @@ pub(in crate::pages::system) struct PreviewClock {
     owned: bool,
 }
 impl PreviewClock {
+    pub(in crate::pages::system) fn owned(&self) -> bool {
+        self.owned
+    }
+
     pub(in crate::pages::system) fn remaining_ms(&self) -> Option<u64> {
         (self.deadline_ms != 0).then(|| self.deadline_ms.saturating_sub(now_ms()))
     }
@@ -203,6 +207,7 @@ impl Arrangement {
         &self,
         selected: Option<&str>,
         column: f32,
+        selectable: bool,
         select: Rc<dyn Fn(&str, &mut App)>,
         cx: &App,
     ) -> Div {
@@ -282,6 +287,7 @@ impl Arrangement {
                         .overflow_hidden()
                         .child(
                             Button::new(key)
+                                .disabled(!selectable)
                                 .accessibility_label(label)
                                 .w_full()
                                 .h_full()
@@ -351,7 +357,7 @@ impl Arrangement {
                     self.element_key("select", &[&monitor.id]),
                     monitor.description(i + 1),
                     checked,
-                    false,
+                    !selectable,
                     cx,
                 )
                 .on_change(move |selected, _, _, cx| {
