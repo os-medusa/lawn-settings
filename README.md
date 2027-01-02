@@ -123,17 +123,12 @@ usable when individual icons are missing.
 
 ### Dock & Desktop
 
-Lists the actual running/activatable Lawn Classic and FullScreen providers.
-Selecting one atomically writes `$XDG_CONFIG_HOME/medusium/ru.medusium.lawn.LauncherSelection.toml`
-(fallback `~/.config`). It changes the next Dock launcher action, does not start
-a provider, and never edits Dock pins, launcher layout or Cutefish configuration.
-If a provider is missing, install its session D-Bus activation file, then use
-**Refresh**. Other desktop integration pages may still be unavailable.
-
-The Dock material selector uses Lawn Dock’s `--material` CLI to read and save
-Glass, Frosted glass or Solid. It does not write Dock TOML independently.
-If the installed Dock lacks material support, the selector reports that
-state without substituting a default.
+The application launcher is owned by Lawn Shell; Settings offers no external
+provider selection. The Dock material row reads the canonical Lawn preference
+(or its normal default) through the headless Framework library. It reports
+that Lawn Shell does not yet apply the selected material and offers no edit.
+Refresh only re-reads that preference. No standalone Dock command or Launcher
+service is used, and no configuration is written or migrated.
 
 ### Settings presentation
 

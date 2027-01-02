@@ -4,11 +4,10 @@ mod brightness;
 mod display;
 mod display_confirmation;
 mod display_controls;
-mod dock_material;
+mod dock_desktop;
 mod general;
 mod hardware;
 mod keyboard;
-mod launcher;
 mod pointer;
 mod worker;
 
@@ -97,11 +96,6 @@ pub(super) enum Action {
     },
     PackageCheck,
     RefreshDock,
-    SelectLauncher(lawn_launcher_selection::Variant),
-    SelectDockMaterial {
-        expected: dock_material::Material,
-        selected: dock_material::Material,
-    },
     RefreshDisplay,
     Brightness {
         expected: lawn_clients::brightness::BacklightObservation,

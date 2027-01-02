@@ -57,7 +57,7 @@ jobs:
           for name, repo in [
               ("lawn-toolkit", "lawn-toolkit"),
               ("lawn-clients", "lawn-framework"),
-              ("lawn-launcher-selection", "lawn-launcher"),
+              ("lawn-preferences", "lawn-framework"),
           ]:
               dep = dependencies[name]
               url = f"https://github.com/os-medusa/{repo}"
