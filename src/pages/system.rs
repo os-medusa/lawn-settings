@@ -17,10 +17,12 @@ use gpui::{
 use lawn_toolkit::ui::{
     base_theme::tokens,
     controls::{button, button_with_state, radio, switch},
+    geometry::PointF,
     input::{FieldFrame, InputMode, InputState},
+    scroll_view::ScrollView,
     slider::Slider,
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, rc::Rc};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct AudioIdentity {
@@ -287,6 +289,7 @@ pub(super) struct Row {
     title: String,
     detail: String,
     controls: Vec<Control>,
+    display: Option<String>,
 }
 impl Row {
     fn new(title: impl Into<String>, detail: impl Into<String>) -> Self {
@@ -294,7 +297,12 @@ impl Row {
             title: title.into(),
             detail: detail.into(),
             controls: Vec::new(),
+            display: None,
         }
+    }
+    fn for_display(mut self, id: &str) -> Self {
+        self.display = Some(id.into());
+        self
     }
     fn control(mut self, control: Control) -> Self {
         self.controls.push(control);
@@ -305,13 +313,19 @@ impl Row {
 pub(super) struct Snapshot {
     note: String,
     rows: Vec<Row>,
+    arrangement: Option<display::Arrangement>,
 }
 impl Snapshot {
     fn note(note: impl Into<String>) -> Self {
         Self {
             note: note.into(),
             rows: vec![],
+            arrangement: None,
         }
+    }
+    fn with_arrangement(mut self, arrangement: display::Arrangement) -> Self {
+        self.arrangement = Some(arrangement);
+        self
     }
     fn row(mut self, row: Row) -> Self {
         self.rows.push(row);
@@ -335,7 +349,12 @@ pub(super) fn safe_text(value: impl AsRef<str>, max: usize) -> String {
     }).take(max).collect()
 }
 
-pub(crate) fn view(page: Page, window: &mut Window, cx: &mut App) -> Option<AnyView> {
+pub(crate) fn view(
+    page: Page,
+    window: &mut Window,
+    cx: &mut App,
+    display_scroll: Option<Rc<ScrollView>>,
+) -> Option<AnyView> {
     if !matches!(
         page,
         Page::Dock
@@ -359,7 +378,10 @@ pub(crate) fn view(page: Page, window: &mut Window, cx: &mut App) -> Option<AnyV
     ) {
         return None;
     }
-    Some(cx.new(|cx| SystemView::new(page, window, cx)).into())
+    Some(
+        cx.new(|cx| SystemView::new(page, window, cx, display_scroll))
+            .into(),
+    )
 }
 
 #[cfg(all(test, feature = "visual-capture"))]
@@ -386,14 +408,27 @@ struct SystemView {
     pending: Option<u64>,
     note: String,
     rows: Vec<Row>,
+    arrangement: Option<display::Arrangement>,
+    selected_display: Option<String>,
+    // The original SettingsWindow viewport, never a second scroll owner.
+    display_scroll: Option<Rc<ScrollView>>,
     input: Option<(Entity<InputState>, Entity<FieldFrame<InputMode>>)>,
     confirmation: Option<(u64, Action, String)>,
     sliders: BTreeMap<(usize, usize), (Entity<Slider>, Subscription)>,
     _updates: Task<()>,
 }
 impl SystemView {
-    fn new(page: Page, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with_worker(page, window, cx, worker::Worker::start(page))
+    fn new(
+        page: Page,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        display_scroll: Option<Rc<ScrollView>>,
+    ) -> Self {
+        let mut view = Self::with_worker(page, window, cx, worker::Worker::start(page));
+        if page == Page::Display {
+            view.display_scroll = display_scroll;
+        }
+        view
     }
     fn with_worker(
         page: Page,
@@ -436,6 +471,9 @@ impl SystemView {
             pending: None,
             note: "Loading current system state…".into(),
             rows: vec![],
+            arrangement: None,
+            selected_display: None,
+            display_scroll: None,
             input,
             confirmation: None,
             sliders: BTreeMap::new(),
@@ -452,6 +490,28 @@ impl SystemView {
             self.pending = None;
         }
         self.note = observed.snapshot.note;
+        self.selected_display = observed
+            .snapshot
+            .arrangement
+            .as_ref()
+            .and_then(|arrangement| {
+                arrangement.selection(self.arrangement.as_ref(), self.selected_display.as_deref())
+            });
+        if observed
+            .snapshot
+            .arrangement
+            .as_ref()
+            .is_some_and(|current| current.new_preview(self.arrangement.as_ref()))
+            && let Some(scroll) = &self.display_scroll
+        {
+            // A preview has a short compositor-owned deadline. Reveal it
+            // on the actual transition even if the user was scrolled down
+            // to a mode. Ordinary rerenders and monitor selection do not
+            // reset this shared viewport.
+            scroll.cancel_scroll();
+            scroll.set_scroll_position(PointF::default());
+        }
+        self.arrangement = observed.snapshot.arrangement;
         self.rows = observed.snapshot.rows;
         self.sliders.clear();
         for (row_index, row) in self.rows.iter().enumerate() {
@@ -487,10 +547,30 @@ impl SystemView {
         }
         cx.notify();
     }
+    fn select_display(&mut self, revision: u64, id: &str, cx: &mut Context<Self>) {
+        if revision != self.revision
+            || !self
+                .arrangement
+                .as_ref()
+                .is_some_and(|arrangement| arrangement.contains(id))
+        {
+            return;
+        }
+        self.selected_display = Some(id.into());
+        cx.notify();
+    }
     // Only the exact offered snapshot may submit an action. A click queued
     // before a service or device replacement must not target its successor.
     fn activate(&mut self, revision: u64, control: &Control, cx: &mut Context<Self>) {
         if revision != self.revision || self.pending.is_some() {
+            return;
+        }
+        // A retained callback from a previously selected monitor must not
+        // mutate that monitor after local selection changed, even when the
+        // underlying worker revision (all offered controls) is unchanged.
+        if let Action::Display { id, .. } = &control.action
+            && self.selected_display.as_deref() != Some(id.as_str())
+        {
             return;
         }
         let action = if control.action.accepts_input() {
@@ -559,12 +639,34 @@ impl Render for SystemView {
         if self.pending.is_some() {
             content = content.child(style::notice(cx, "Request pending…"));
         }
-        if !self.note.is_empty() {
+        let preview_active = self
+            .arrangement
+            .as_ref()
+            .is_some_and(display::Arrangement::preview_active);
+        if !preview_active && !self.note.is_empty() {
             content = content.child(style::notice(cx, self.note.clone()));
         }
         let revision = self.revision;
+        let mut arrangement_view = self.arrangement.as_ref().map(|arrangement| {
+            let weak = cx.weak_entity();
+            let select: Rc<dyn Fn(&str, &mut App)> = Rc::new(move |id, cx| {
+                let _ = weak.update(cx, |view, cx| view.select_display(revision, id, cx));
+            });
+            arrangement.render(self.selected_display.as_deref(), layout.column, select, cx)
+        });
+        if !preview_active && let Some(view) = arrangement_view.take() {
+            content = content.child(view);
+        }
         let mut panel = style::panel(cx);
+        let mut visible_rows = 0usize;
         for (row_index, row) in self.rows.iter().enumerate() {
+            if row
+                .display
+                .as_deref()
+                .is_some_and(|id| self.selected_display.as_deref() != Some(id))
+            {
+                continue;
+            }
             let mut controls = div().flex().gap(spacing.sm).items_center().flex_wrap();
             if row
                 .controls
@@ -576,7 +678,19 @@ impl Render for SystemView {
                 }
             }
             for (index, control) in row.controls.iter().enumerate() {
-                let id = gpui::SharedString::from(format!("action:{row_index}:{index}"));
+                // Never reuse a Display action focus key for a different
+                // operation/revision (especially Refresh -> timed Keep).
+                // Never include a preview token in focus keys.
+                let id = gpui::SharedString::from(match &control.action {
+                    Action::RefreshDisplay => format!("display:{revision}:refresh"),
+                    Action::Display { id, edit, .. } => {
+                        format!("display:{revision}:monitor:{id:?}:{edit:?}:{row_index}:{index}")
+                    }
+                    Action::DisplayPreview { keep, .. } => {
+                        format!("display:{revision}:preview:{keep}")
+                    }
+                    _ => format!("action:{row_index}:{index}"),
+                });
                 let control = control.clone();
                 match control.kind {
                     ControlKind::Radio(checked) => {
@@ -668,9 +782,10 @@ impl Render for SystemView {
                     || (row.controls[0].kind == ControlKind::Button
                         && row.controls[0].label.chars().count() <= 22))
                 && layout.column >= 380. * (font_size / 12.).max(1.);
-            if row_index > 0 {
+            if visible_rows > 0 {
                 panel = panel.child(div().mx(spacing.lg).h(px(1.)).bg(colors.border));
             }
+            visible_rows += 1;
             let label = style::label(cx, row.title.clone(), row.detail.clone());
             panel = panel.child(
                 div()
@@ -687,8 +802,19 @@ impl Render for SystemView {
                     }),
             );
         }
-        if !self.rows.is_empty() {
+        if visible_rows != 0 {
             content = content.child(panel);
+        }
+        // A real compositor preview expires after 15 seconds. Put its
+        // available actions and ownership message above the diagram/notes,
+        // even on a short window or after a scale change.
+        if preview_active {
+            if !self.note.is_empty() {
+                content = content.child(style::notice(cx, self.note.clone()));
+            }
+            if let Some(view) = arrangement_view.take() {
+                content = content.child(view);
+            }
         }
         if let Some((_, _, text)) = &self.confirmation {
             content = content.child(

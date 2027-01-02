@@ -39,7 +39,9 @@ interfaces are available; no simulated settings or fake switches are presented.
   Add/remove/reorder up to four layouts using compositor validation. Input method
   and custom shortcut editing are not implemented here yet.
 - Display: native Lawn DisplayConfig1 via Framework, resolution and refresh,
-  scale, orientation, enabled/primary output, placement and mirroring. Changes
+  scale, orientation, enabled/primary output, placement and mirroring. The
+  arrangement reflects the actual logical output geometry (including mirrors);
+  select a physical display to see its controls. Changes
   require keeping the compositor-owned preview; unconfirmed changes roll back.
   Brightness and Night Light still require independent native services.
 - General / Network categories and desktop-only sections keep their stable

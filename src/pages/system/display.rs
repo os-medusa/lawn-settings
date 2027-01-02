@@ -2,6 +2,9 @@
 //! UI adapter to the Framework's native DisplayConfig client and output model.
 //! Every configuration is a compositor-owned preview; only this page's exact
 //! preview may be kept or reverted. The compositor owns rollback and storage.
+mod arrangement;
+pub(super) use arrangement::Arrangement;
+
 use super::{
     Action, Control, Row, Snapshot, safe_text,
     worker::{Remote, RequestGate, Source},
@@ -201,25 +204,38 @@ fn edit_action(owner: &str, state: &State, id: &str, edit: Edit) -> Action {
         edit,
     }
 }
+fn display_name(m: &OutputModel, i: usize) -> String {
+    let name = m
+        .name(i)
+        .or_else(|| m.rows().get(i).map(|r| r.physical.connector_name.clone()))
+        .unwrap_or_default();
+    let name = safe_text(name, 128);
+    if name.is_empty() {
+        format!("Display {}", i + 1)
+    } else {
+        name
+    }
+}
 fn observed_snapshot(owner: &str, state: &State, owned: Option<&Preview>) -> Snapshot {
     if !state.available() {
         return unavailable("No active display configuration reported.");
     }
+    let m = model(state);
+    let own_preview = owned.is_some_and(|p| p.matches(owner, state));
     let mut s = Snapshot::note(
         "Changes use a 15-second compositor preview and are automatically rolled back unless kept.",
     )
-    .row(
-        Row::new(
-            "Display configuration",
-            format!("{} connected", state.physical.len()),
-        )
-        .control(Control::new("Refresh", Action::RefreshDisplay)),
-    );
+    .with_arrangement(Arrangement::new(owner, state, &m, own_preview));
+    let summary = Row::new(
+        "Display configuration",
+        format!("{} connected", state.physical.len()),
+    )
+    .control(Control::new("Refresh", Action::RefreshDisplay));
     if !state.preview_token.is_empty() {
         let row = Row::new(
             "Pending preview",
-            if owned.is_some_and(|p| p.matches(owner, state)) {
-                "Keep these changes only if all displays are usable."
+            if own_preview {
+                "Keep only if all displays are usable. Unconfirmed changes automatically roll back."
             } else {
                 "A display preview belongs to another request. Wait for it to finish."
             },
@@ -244,25 +260,16 @@ fn observed_snapshot(owner: &str, state: &State, owned: Option<&Preview>) -> Sna
         } else {
             row
         };
-        return s.row(row);
+        return s.row(row).row(summary);
     }
-    let m = model(state);
+    s = s.row(summary);
     let count = m.rows().iter().filter(|o| o.enabled).count();
     for (i, o) in m.rows().iter().enumerate() {
-        let name = safe_text(
-            m.name(i)
-                .unwrap_or_else(|| o.physical.connector_name.clone()),
-            128,
-        );
-        let name = if name.is_empty() {
-            format!("Display {}", i + 1)
-        } else {
-            name
-        };
+        let name = display_name(&m, i);
         let ca = o.physical.capabilities;
         let action = |e| edit_action(owner, state, o.id(), e);
         let mut row = Row::new(
-            &name,
+            format!("{}. {}", i + 1, name),
             format!(
                 "{} · {}{}",
                 safe_text(&o.physical.connector_name, 64),
@@ -277,28 +284,33 @@ fn observed_snapshot(owner: &str, state: &State, owned: Option<&Preview>) -> Sna
                 o.enabled,
             ));
         }
+        if o.enabled && count <= 1 {
+            row.detail.push_str(" · Last active display");
+        }
         if o.enabled && !o.primary && o.mirror_source.is_empty() {
             row = row.control(Control::new("Make primary", action(Edit::Primary)));
         }
-        s = s.row(row);
+        s = s.row(row.for_display(o.id()));
         if !o.enabled {
             continue;
         }
         if let Some(mode) = o.selected_mode() {
-            let mut row = Row::new(
-                format!("{name}: resolution"),
-                format!("{} × {}", mode.width, mode.height),
-            );
-            for (w, h) in o.resolutions() {
+            let mut row = Row::new("Resolution", format!("{} × {}", mode.width, mode.height));
+            let recommended_index = o.recommended_resolution_index();
+            for (idx, (w, h)) in o.resolutions().into_iter().enumerate() {
+                let recommended = recommended_index == Some(idx);
                 row = row.control(Control::radio(
-                    format!("{w} × {h}"),
+                    format!(
+                        "{w} × {h}{}",
+                        if recommended { " · Recommended" } else { "" }
+                    ),
                     action(Edit::Resolution(w, h)),
                     (w, h) == (mode.width, mode.height),
                 ));
             }
-            s = s.row(row);
+            s = s.row(row.for_display(o.id()));
             let mut row = Row::new(
-                format!("{name}: refresh rate"),
+                "Refresh rate",
                 format!("{:.2} Hz", f64::from(mode.refresh_milli_hz) / 1000.),
             );
             for idx in o.refresh_modes() {
@@ -309,25 +321,30 @@ fn observed_snapshot(owner: &str, state: &State, owned: Option<&Preview>) -> Sna
                     idx == o.mode_index,
                 ));
             }
-            s = s.row(row);
+            s = s.row(row.for_display(o.id()));
         }
         if ca & SCALE != 0 {
-            let mut row = Row::new(
-                format!("{name}: scale"),
-                format!("{:.0}%", o.scale() * 100.),
-            );
+            let mut row = Row::new("Scale", format!("{:.0}%", o.scale() * 100.));
             for sc in SUPPORTED_SCALES {
                 let v = (sc * 120.).round() as u32;
                 row = row.control(Control::radio(
-                    format!("{:.0}%", sc * 100.),
+                    format!(
+                        "{:.0}%{}",
+                        sc * 100.,
+                        if v == o.physical.recommended_scale120 {
+                            " · Recommended"
+                        } else {
+                            ""
+                        }
+                    ),
                     action(Edit::Scale(v)),
                     o.scale120 == v,
                 ));
             }
-            s = s.row(row);
+            s = s.row(row.for_display(o.id()));
         }
         if ca & ROTATION != 0 {
-            let mut row = Row::new(format!("{name}: orientation"), "");
+            let mut row = Row::new("Orientation", "");
             for (v, label) in [(0, "Normal"), (1, "Left"), (2, "Inverted"), (3, "Right")] {
                 row = row.control(Control::radio(
                     label,
@@ -335,11 +352,11 @@ fn observed_snapshot(owner: &str, state: &State, owned: Option<&Preview>) -> Sna
                     o.rotation == v,
                 ));
             }
-            s = s.row(row);
+            s = s.row(row.for_display(o.id()));
         }
         if !o.primary && o.mirror_source.is_empty() && count > 1 {
             let mut row = Row::new(
-                format!("{name}: placement"),
+                "Placement",
                 format!("X {} · Y {}", o.position.0, o.position.1),
             );
             for (side, label) in [
@@ -350,15 +367,21 @@ fn observed_snapshot(owner: &str, state: &State, owned: Option<&Preview>) -> Sna
             ] {
                 row = row.control(Control::new(label, action(Edit::Position(side))));
             }
-            s = s.row(row);
+            s = s.row(row.for_display(o.id()));
         }
         if ca & SOFTWARE_MIRROR != 0 && count > 1 {
             let mut row = Row::new(
-                format!("{name}: mirroring"),
+                "Mirroring",
                 if o.mirror_source.is_empty() {
-                    "Extended"
+                    "Extended".to_owned()
                 } else {
-                    "Mirrored"
+                    let source = m
+                        .rows()
+                        .iter()
+                        .position(|src| src.id() == o.mirror_source)
+                        .map(|index| format!("{} · {}", index + 1, display_name(&m, index)))
+                        .unwrap_or_else(|| "Unavailable".into());
+                    format!("Mirrored from {source}")
                 },
             );
             row = row.control(Control::radio(
@@ -380,7 +403,7 @@ fn observed_snapshot(owner: &str, state: &State, owned: Option<&Preview>) -> Sna
                     ));
                 }
             }
-            s = s.row(row);
+            s = s.row(row.for_display(o.id()));
         }
     }
     s

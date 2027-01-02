@@ -14,6 +14,8 @@ use lawn_toolkit::ui::{
     scroll_view::ScrollView,
 };
 
+use std::rc::Rc;
+
 /// Only the current page's view is retained. A navigation change drops its
 /// entity before creating the next. Page workers must not keep a strong view
 /// handle: use weak UI ownership and close their command channel on drop.
@@ -24,20 +26,32 @@ pub(crate) struct SettingsWindow {
     search: Entity<FieldFrame<InputMode>>,
     query: String,
     sidebar_scroll: ScrollView,
-    content_scroll: ScrollView,
+    content_scroll: Rc<ScrollView>,
     active: Option<AnyView>,
 }
 impl SettingsWindow {
     pub(crate) fn new(page: Page, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let active = pages::view(page, window, cx);
-        Self::with_view(page, window, cx, active)
+        let scroll = Rc::new(ScrollView::new());
+        let active = pages::view(page, window, cx, &scroll);
+        Self::with_view_and_scroll(page, window, cx, active, scroll)
     }
 
+    #[cfg(all(test, feature = "visual-capture"))]
     pub(crate) fn with_view(
         page: Page,
         window: &mut Window,
         cx: &mut Context<Self>,
         active: Option<AnyView>,
+    ) -> Self {
+        Self::with_view_and_scroll(page, window, cx, active, Rc::new(ScrollView::new()))
+    }
+
+    fn with_view_and_scroll(
+        page: Page,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        active: Option<AnyView>,
+        content_scroll: Rc<ScrollView>,
     ) -> Self {
         let editor = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
         let search = cx.new(|cx| FieldFrame::search(&editor, "Search settings", cx));
@@ -60,7 +74,7 @@ impl SettingsWindow {
             search,
             query: String::new(),
             sidebar_scroll: ScrollView::new(),
-            content_scroll: ScrollView::new(),
+            content_scroll,
             active,
         }
     }
@@ -73,8 +87,8 @@ impl SettingsWindow {
 
     fn open(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.active = None;
-        self.active = pages::view(page, window, cx);
-        self.content_scroll = ScrollView::new();
+        self.content_scroll = Rc::new(ScrollView::new());
+        self.active = pages::view(page, window, cx, &self.content_scroll);
         cx.notify();
     }
 
