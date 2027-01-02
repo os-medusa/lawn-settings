@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Read-only diagram of the compositor's actual logical outputs.
 //! Selection is local UI state, not a display action or a placement draft.
-use super::{Target, display_name};
+use super::{Target, display_name, now_ms};
 use crate::style;
 use gpui::{App, Div, FontWeight, div, prelude::*, px};
 use lawn_clients::display::{OutputModel, State};
@@ -50,12 +50,37 @@ struct Logical {
     primary: bool,
 }
 
+/// Exact reported preview lifetime and epoch deadline. Token remains
+/// private identity for UI retirement; not a new authority or request.
+#[derive(Clone, PartialEq, Eq)]
+pub(in crate::pages::system) struct PreviewClock {
+    target: Target,
+    token: String,
+    deadline_ms: u64,
+    owned: bool,
+}
+impl PreviewClock {
+    pub(in crate::pages::system) fn remaining_ms(&self) -> Option<u64> {
+        (self.deadline_ms != 0).then(|| self.deadline_ms.saturating_sub(now_ms()))
+    }
+    pub(in crate::pages::system) fn same_deadline(&self, old: &Self) -> bool {
+        self.target.owner == old.target.owner
+            && self.target.instance == old.target.instance
+            && self.target.generation == old.target.generation
+            && self.token == old.token
+            && self.deadline_ms == old.deadline_ms
+    }
+    pub(in crate::pages::system) fn owns(&self, target: &Target, token: &str) -> bool {
+        self.owned && &self.target == target && self.token == token
+    }
+    fn same_period(&self, old: &Self) -> bool {
+        self.same_deadline(old) && self.owned == old.owned
+    }
+}
 #[derive(Clone, PartialEq, Eq)]
 pub(in crate::pages::system) struct Arrangement {
     target: Target,
-    // Internal transition identity only; never used as an element ID,
-    // painted, logged, or passed to the compositor by this view.
-    preview: Option<(String, bool)>,
+    preview: Option<PreviewClock>,
     monitors: Vec<Monitor>,
     logical: Option<Vec<Logical>>,
 }
@@ -75,10 +100,16 @@ impl Arrangement {
             })
             .collect::<Vec<_>>();
         let logical = Self::logical(state, &monitors);
+        let target = Target::new(owner, state);
+        let preview = (!state.preview_token.is_empty()).then(|| PreviewClock {
+            target: target.clone(),
+            token: state.preview_token.clone(),
+            deadline_ms: state.preview_deadline_ms,
+            owned: own_preview,
+        });
         Self {
-            target: Target::new(owner, state),
-            preview: (!state.preview_token.is_empty())
-                .then(|| (state.preview_token.clone(), own_preview)),
+            target,
+            preview,
             monitors,
             logical,
         }
@@ -147,14 +178,16 @@ impl Arrangement {
         self.preview.is_some()
     }
 
+    pub(in crate::pages::system) fn preview_clock(&self) -> Option<&PreviewClock> {
+        self.preview.as_ref()
+    }
+
     pub(in crate::pages::system) fn new_preview(&self, previous: Option<&Self>) -> bool {
-        self.preview_active()
-            && previous.is_none_or(|old| {
-                self.preview != old.preview
-                    || self.target.owner != old.target.owner
-                    || self.target.instance != old.target.instance
-                    || self.target.generation != old.target.generation
-            })
+        self.preview_clock().is_some_and(|current| {
+            previous
+                .and_then(Self::preview_clock)
+                .is_none_or(|old| !current.same_period(old))
+        })
     }
 
     fn element_key(&self, kind: &str, ids: &[&str]) -> String {

@@ -24,7 +24,12 @@ use lawn_toolkit::ui::{
     scroll_view::ScrollView,
     slider::Slider,
 };
-use std::{collections::BTreeMap, rc::Rc};
+use std::{
+    cell::Cell,
+    collections::BTreeMap,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct AudioIdentity {
@@ -293,6 +298,7 @@ enum RowPresentation {
     Combo,
     Segments,
     Placement,
+    Preview,
 }
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Row {
@@ -417,6 +423,42 @@ pub(crate) fn fixture(page: Page, w: &mut Window, cx: &mut App) -> AnyView {
     .into()
 }
 
+/// A conservative local display bound, initialized from the real epoch
+/// deadline. A wall-clock change can shorten but cannot extend it. Every
+/// local observation (including render and input) latches expiration.
+struct PreviewBudget {
+    started: Instant,
+    initial_ms: Option<u64>,
+    last_ms: Cell<Option<u64>>,
+}
+impl PreviewBudget {
+    fn new(clock: &display::PreviewClock) -> Self {
+        let started = Instant::now();
+        let initial_ms = clock.remaining_ms();
+        Self {
+            started,
+            initial_ms,
+            last_ms: Cell::new(initial_ms),
+        }
+    }
+    fn remaining(&self, clock: &display::PreviewClock) -> Option<u64> {
+        let elapsed = self.started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        let monotonic = self.initial_ms?.saturating_sub(elapsed);
+        let remaining = monotonic
+            .min(clock.remaining_ms()?)
+            .min(self.last_ms.get()?);
+        self.last_ms.set(Some(remaining));
+        Some(remaining)
+    }
+}
+struct PreviewTimer {
+    clock: display::PreviewClock,
+    budget: Rc<PreviewBudget>,
+    // An unavailable observation retires the task immediately, but may
+    // retain one dormant deadline bound until authoritative state returns.
+    current: bool,
+    _task: Option<Task<()>>,
+}
 struct SystemView {
     worker: worker::Worker,
     revision: u64,
@@ -425,6 +467,7 @@ struct SystemView {
     note: String,
     rows: Vec<Row>,
     arrangement: Option<display::Arrangement>,
+    preview_timer: Option<PreviewTimer>,
     selected_display: Option<String>,
     // The original SettingsWindow viewport, never a second scroll owner.
     display_scroll: Option<Rc<ScrollView>>,
@@ -489,6 +532,7 @@ impl SystemView {
             note: "Loading current system state…".into(),
             rows: vec![],
             arrangement: None,
+            preview_timer: None,
             selected_display: None,
             display_scroll: None,
             input,
@@ -530,6 +574,7 @@ impl SystemView {
             scroll.set_scroll_position(PointF::default());
         }
         self.arrangement = observed.snapshot.arrangement;
+        self.update_preview_timer(cx);
         self.rows = observed.snapshot.rows;
         self.rebuild_compact(cx);
         self.sliders.clear();
@@ -566,6 +611,102 @@ impl SystemView {
         }
         cx.notify();
     }
+    fn update_preview_timer(&mut self, cx: &mut Context<Self>) {
+        let Some(arrangement) = self.arrangement.as_ref() else {
+            // An observation error does not prove that the compositor
+            // ended its preview. Retire all live display/wake evidence,
+            // but preserve the conservative bound for an exact recovery.
+            if let Some(timer) = self.preview_timer.as_mut() {
+                timer.current = false;
+                drop(timer._task.take());
+            }
+            return;
+        };
+        let Some(clock) = arrangement.preview_clock().cloned() else {
+            // Authoritative absence of a preview retires the budget too.
+            drop(self.preview_timer.take());
+            return;
+        };
+        if self
+            .preview_timer
+            .as_ref()
+            .is_some_and(|timer| timer.current && timer.clock == clock)
+        {
+            return;
+        }
+        let old = self.preview_timer.take();
+        // Keep the same monotonic bound across applied revision/ownership
+        // observations of one actual token + deadline on the same scope.
+        let budget = old
+            .as_ref()
+            .filter(|timer| clock.same_deadline(&timer.clock))
+            .map(|timer| timer.budget.clone())
+            .unwrap_or_else(|| Rc::new(PreviewBudget::new(&clock)));
+        // Retire the former task before installing any replacement.
+        drop(old);
+        let task = budget
+            .remaining(&clock)
+            .filter(|remaining| *remaining > 0)
+            .map(|mut remaining| {
+                let watched = clock.clone();
+                let watched_budget = budget.clone();
+                cx.spawn(async move |weak, cx| {
+                    while remaining > 0 {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(remaining.min(1000)))
+                            .await;
+                        let next = weak
+                            .update(cx, |view, cx| {
+                                // UI-only repaint for the exact current observation.
+                                // Never read a service, send a command, extend a
+                                // server deadline or synthesize a rollback.
+                                if view
+                                    .arrangement
+                                    .as_ref()
+                                    .and_then(display::Arrangement::preview_clock)
+                                    != Some(&watched)
+                                {
+                                    return None;
+                                }
+                                let timer = view.preview_timer.as_ref().filter(|timer| {
+                                    timer.current
+                                        && timer.clock == watched
+                                        && Rc::ptr_eq(&timer.budget, &watched_budget)
+                                })?;
+                                let remaining = timer.budget.remaining(&watched);
+                                cx.notify();
+                                remaining
+                            })
+                            .ok()
+                            .flatten();
+                        let Some(next) = next else {
+                            break;
+                        };
+                        remaining = next;
+                    }
+                })
+            });
+        self.preview_timer = Some(PreviewTimer {
+            clock,
+            budget,
+            current: true,
+            _task: task,
+        });
+    }
+
+    fn preview_seconds(&self) -> Option<u64> {
+        let clock = self.arrangement.as_ref()?.preview_clock()?;
+        let timer = self
+            .preview_timer
+            .as_ref()
+            .filter(|timer| timer.current && &timer.clock == clock)?;
+        Some(timer.budget.remaining(clock)?.div_ceil(1000))
+    }
+
+    fn may_keep_preview(&self) -> bool {
+        self.preview_seconds().is_some_and(|seconds| seconds > 0)
+    }
+
     fn rebuild_compact(&mut self, cx: &mut Context<Self>) {
         // Retire the exact previous widgets and their observers/menu state
         // instead of replacing an open selector's indexed options.
@@ -612,6 +753,23 @@ impl SystemView {
         // underlying worker revision (all offered controls) is unchanged.
         if let Action::Display { id, .. } = &control.action
             && self.selected_display.as_deref() != Some(id.as_str())
+        {
+            return;
+        }
+        // A previously painted Keep button may be clicked at the
+        // deadline. The authoritative worker still validates the exact
+        // owner, token, revision and actual compositor state.
+        if let Action::DisplayPreview {
+            target,
+            token,
+            keep: true,
+        } = &control.action
+            && (!self.may_keep_preview()
+                || !self
+                    .arrangement
+                    .as_ref()
+                    .and_then(display::Arrangement::preview_clock)
+                    .is_some_and(|clock| clock.owns(target, token)))
         {
             return;
         }
@@ -691,6 +849,8 @@ impl Render for SystemView {
         if !preview_active && !self.note.is_empty() {
             content = content.child(style::notice(cx, self.note.clone()));
         }
+        let preview_seconds = self.preview_seconds();
+        let keep_available = self.may_keep_preview();
         let revision = self.revision;
         let mut arrangement_view = self.arrangement.as_ref().map(|arrangement| {
             let weak = cx.weak_entity();
@@ -822,15 +982,15 @@ impl Render for SystemView {
                             }
                         }
                         ControlKind::Button => {
-                            let button = button_with_state(
-                                id,
-                                control.label.clone(),
-                                self.pending.is_some(),
-                                w,
-                                cx,
-                            )
-                            .min_w(px(80. * (font_size / 12.).max(1.)))
-                            .flex_none();
+                            let disabled = self.pending.is_some()
+                                || (matches!(
+                                    control.action,
+                                    Action::DisplayPreview { keep: true, .. }
+                                ) && !keep_available);
+                            let button =
+                                button_with_state(id, control.label.clone(), disabled, w, cx)
+                                    .min_w(px(80. * (font_size / 12.).max(1.)))
+                                    .flex_none();
                             controls = controls.child(button.on_click(cx.listener(
                                 move |this, _, _, cx| this.activate(revision, &control, cx),
                             )));
@@ -848,15 +1008,29 @@ impl Render for SystemView {
                             && row.controls[0].label.chars().count() <= 22))
                     && layout.column >= 380. * factor
             };
-            let label = style::label(
-                cx,
-                row.title.clone(),
-                if is_compact {
-                    String::new()
-                } else {
-                    row.detail.clone()
-                },
-            );
+            let label = if row.presentation == RowPresentation::Preview {
+                let time = match preview_seconds {
+                    Some(seconds) if seconds > 0 => format!("{seconds} s remaining"),
+                    Some(_) => "Deadline reached · Awaiting compositor".into(),
+                    None => "Awaiting compositor deadline".into(),
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(spacing.xs)
+                    .child(style::section_title(cx, format!("{} · {time}", row.title)))
+                    .child(div().text_color(muted).child(row.detail.clone()))
+            } else {
+                style::label(
+                    cx,
+                    row.title.clone(),
+                    if is_compact {
+                        String::new()
+                    } else {
+                        row.detail.clone()
+                    },
+                )
+            };
             let body = div()
                 .w_full()
                 .flex()

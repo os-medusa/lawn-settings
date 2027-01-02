@@ -3,7 +3,7 @@
 //! Every configuration is a compositor-owned preview; only this page's exact
 //! preview may be kept or reverted. The compositor owns rollback and storage.
 mod arrangement;
-pub(super) use arrangement::Arrangement;
+pub(super) use arrangement::{Arrangement, PreviewClock};
 
 use super::{
     Action, Control, Row, RowPresentation, Snapshot, safe_text,
@@ -267,7 +267,8 @@ fn observed_snapshot(owner: &str, state: &State, owned: Option<&Preview>) -> Sna
             } else {
                 "A display preview belongs to another request. Wait for it to finish."
             },
-        );
+        )
+        .present_as(RowPresentation::Preview);
         let row = if let Some(p) = owned.filter(|p| p.matches(owner, state)) {
             row.control(Control::new(
                 "Keep changes",
